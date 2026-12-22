@@ -118,14 +118,25 @@ fn parse_dacl(sddl: &str) -> Option<(&str, Vec<&str>)> {
     Some((flags, aces))
 }
 
-fn sid_of(trustee: &str) -> Option<&str> {
+/// The SID a trustee names. Windows prints the machine's built-in Administrator (RID 500) as the alias `LA`
+/// instead of its SID, so `LA` is `owner` when the owner is that account, and unknown otherwise.
+fn sid_of<'a>(trustee: &'a str, owner: &'a str) -> Option<&'a str> {
     if trustee.starts_with("S-1-") {
         return Some(trustee);
+    }
+    if trustee == "LA" {
+        return is_builtin_administrator(owner).then_some(owner);
     }
     ALIASES
         .iter()
         .find(|(alias, _)| *alias == trustee)
         .map(|(_, sid)| *sid)
+}
+
+fn is_builtin_administrator(sid: &str) -> bool {
+    sid.strip_prefix("S-1-5-21-")
+        .and_then(|rest| rest.rsplit_once('-'))
+        .is_some_and(|(_, rid)| rid == "500")
 }
 
 /// Protected, every ACE an allow ACE for SYSTEM, Administrators or `owner`, and each of the three holds a
@@ -143,7 +154,8 @@ fn is_owner_only(sddl: &str, owner: &str) -> bool {
         let [kind, ace_flags, rights, _, _, trustee] = fields[..] else {
             return false;
         };
-        let Some(slot) = sid_of(trustee).and_then(|sid| trusted.iter().position(|t| *t == sid))
+        let Some(slot) =
+            sid_of(trustee, owner).and_then(|sid| trusted.iter().position(|t| *t == sid))
         else {
             return false;
         };
@@ -166,7 +178,7 @@ fn foreign_sids(sddl: &str, owner: &str) -> Vec<String> {
     let keep = [SYSTEM, ADMINISTRATORS, owner];
     let sids: BTreeSet<&str> = aces
         .iter()
-        .filter_map(|ace| sid_of(ace.rsplit(';').next()?))
+        .filter_map(|ace| sid_of(ace.rsplit(';').next()?, owner))
         .filter(|sid| !keep.contains(sid))
         .collect();
     sids.into_iter().map(str::to_owned).collect()
@@ -230,6 +242,20 @@ mod tests {
             let dacl = format!("{}{extra}", owner_only(OWNER));
             assert!(!is_owner_only(&dacl, OWNER), "{extra} was accepted");
         }
+    }
+
+    /// Windows reads the built-in Administrator (RID 500) back as the alias LA, not as its SID.
+    #[test]
+    fn reads_the_la_alias_as_the_owner_only_for_the_builtin_administrator() {
+        const BUILTIN: &str = "S-1-5-21-1-2-3-500";
+        let read_back = "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;LA)";
+        assert!(is_owner_only(read_back, BUILTIN));
+        assert!(foreign_sids(read_back, BUILTIN).is_empty());
+        assert!(!is_owner_only(read_back, OWNER));
+        assert!(!is_owner_only(read_back, "S-1-5-21-1-2-3-5000"));
+        assert!(!is_owner_only(read_back, "S-1-5-32-500"));
+        let extra_la = format!("{}(A;OICI;FA;;;LA)", owner_only(OWNER));
+        assert!(!is_owner_only(&extra_la, OWNER));
     }
 
     #[test]
