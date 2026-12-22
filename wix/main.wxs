@@ -34,8 +34,9 @@
             InstallScope="perMachine"
             SummaryCodepage="1252" />
 
+        <!-- The old product's uninstall deletes the group, so it must finish before EnsureVaultGroup. -->
         <MajorUpgrade
-            Schedule="afterInstallInitialize"
+            Schedule="afterInstallValidate"
             DowngradeErrorMessage="A newer version of [ProductName] is already installed. Setup will now exit." />
 
         <Media Id="1" Cabinet="media1.cab" EmbedCab="yes" DiskPrompt="CD-ROM #1" />
@@ -62,6 +63,7 @@
                             Name="setup.ps1"
                             DiskId="1"
                             Source="wix\setup.ps1" />
+                        <Environment Id="PathEntry" Name="PATH" Value="[APPLICATIONFOLDER]" Action="set" Part="last" System="yes" Permanent="no" />
                         <ServiceInstall
                             Id="RsvaultService"
                             Name="rsvault"
@@ -135,7 +137,7 @@
             Value="&quot;[SystemFolder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#SetupScript]&quot; -Mode uninstall" />
 
         <InstallExecuteSequence>
-            <Custom Action="EnsureVaultGroup" After="InstallValidate">NOT (REMOVE = "ALL")</Custom>
+            <Custom Action="EnsureVaultGroup" After="RemoveExistingProducts">NOT (REMOVE = "ALL")</Custom>
             <Custom Action="SetupInstallSetData" After="EnsureVaultGroup">NOT (REMOVE = "ALL")</Custom>
             <Custom Action="SetupInstall" After="InstallFiles">NOT (REMOVE = "ALL")</Custom>
             <Custom Action="SetupUninstallSetData" After="DeleteServices">REMOVE = "ALL"</Custom>
