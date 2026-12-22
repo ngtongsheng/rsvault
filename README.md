@@ -2,7 +2,7 @@
 
 Password-locked vault files for Windows: one encrypted file that appears as a normal folder or drive while it is on, and is only an opaque file when it is off.
 
-> **Beta.** v0.1.0 has had no outside human review, and the vault format and the command line may change before 1.0. Keep backups and do not rely on it for secrets whose loss would be serious. See [SECURITY.md](SECURITY.md) for what it does and does not protect against.
+> **Beta.** v0.1.1 has had no outside human review, and the vault format and the command line may change before 1.0. Keep backups and do not rely on it for secrets whose loss would be serious. See [SECURITY.md](SECURITY.md) for what it does and does not protect against.
 
 ## What it looks like
 

@@ -101,12 +101,24 @@ impl Pdu {
         self.bhs[8..16].copy_from_slice(&lun);
     }
 
-    /// Reads one PDU; AHS is skipped because nothing this target supports needs it.
+    /// Reads one PDU of any size the wire format allows. The target itself reads with [`Self::read_limited`].
     pub fn read_from(reader: &mut impl Read) -> io::Result<Self> {
+        Self::read_limited(reader, MAX_DATA_SEGMENT)
+    }
+
+    /// Reads one PDU, refusing one that declares more than `max_data` bytes of data before allocating for it.
+    /// AHS is skipped because nothing this target supports needs it.
+    pub fn read_limited(reader: &mut impl Read, max_data: usize) -> io::Result<Self> {
         let mut bhs = [0; BHS_LEN];
         reader.read_exact(&mut bhs)?;
         let ahs_len = usize::from(bhs[4]) * 4;
         let data_len = usize::from(bhs[5]) << 16 | usize::from(bhs[6]) << 8 | usize::from(bhs[7]);
+        if data_len > max_data {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("PDU declares {data_len} data bytes, more than {max_data}"),
+            ));
+        }
         let mut rest = vec![0; ahs_len + data_len.next_multiple_of(4)];
         reader.read_exact(&mut rest)?;
         rest.truncate(ahs_len + data_len);
@@ -172,6 +184,21 @@ mod tests {
         bytes.extend_from_slice(&[1, 2, 0, 0]);
         let decoded = Pdu::read_from(&mut bytes.as_slice()).unwrap();
         assert_eq!(decoded.data, vec![1, 2]);
+    }
+
+    #[test]
+    fn decode_refuses_data_over_the_limit_before_reading_it() {
+        let mut pdu = Pdu::new(opcode::LOGIN_REQUEST);
+        pdu.data = vec![1; 8];
+        let bytes = pdu.to_bytes();
+        assert_eq!(
+            Pdu::read_limited(&mut bytes.as_slice(), 8).unwrap().data,
+            pdu.data
+        );
+        let mut over = bytes.as_slice();
+        let error = Pdu::read_limited(&mut over, 7).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(over.len(), 8, "the data was read");
     }
 
     #[test]

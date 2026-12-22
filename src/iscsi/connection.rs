@@ -7,7 +7,10 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::chap::{self, Chap};
-use super::login::{LoginFailure, Negotiation, Params, STAGE_SECURITY, SessionType};
+use super::login::{
+    LoginFailure, Negotiation, Params, STAGE_SECURITY, SessionType,
+    TARGET_MAX_RECV_DATA_SEGMENT_LENGTH,
+};
 use super::pdu::{FLAG_FINAL, Pdu, opcode};
 use super::scsi::{self, Command, Sense};
 use super::text;
@@ -18,6 +21,11 @@ const COMMAND_WINDOW: u32 = 32;
 /// PDUs that may queue behind a write waiting for its Data-Out. Immediate PDUs are not bound by
 /// the command window, so without a cap a peer that withholds Data-Out grows memory without limit.
 const MAX_DEFERRED_PDUS: usize = 64;
+/// Largest login PDU: the RFC 7143 default segment size, far more than any initiator's keys. Anyone on this
+/// machine can send one, so it is refused before memory is set aside for it.
+const MAX_LOGIN_DATA: usize = 8 * 1024;
+/// Largest PDU after login: what we declare as our MaxRecvDataSegmentLength.
+const MAX_SESSION_DATA: usize = TARGET_MAX_RECV_DATA_SEGMENT_LENGTH as usize;
 const NO_TAG: u32 = 0xffff_ffff;
 const STAGE_FULL_FEATURE: u8 = 3;
 const LOGIN_TRANSIT: u8 = 0x80;
@@ -89,11 +97,18 @@ impl<R: Read, W: Write, D: BlockDevice> Connection<R, W, D> {
         }
     }
 
-    /// Serves the connection; returns when the initiator logs out or hangs up.
-    pub fn run(mut self) -> io::Result<()> {
+    /// Serves the connection; returns when the initiator logs out or hangs up. `on_authenticated` gets the
+    /// reader once the peer has proved the CHAP secret; a discovery session proves nothing, so never then.
+    pub fn run(
+        mut self,
+        on_authenticated: impl FnOnce(&mut R) -> io::Result<()>,
+    ) -> io::Result<()> {
         let Some(session_type) = self.login()? else {
             return Ok(());
         };
+        if session_type == SessionType::Normal {
+            on_authenticated(&mut self.reader)?;
+        }
         loop {
             let pdu = match self.next_pdu() {
                 Ok(pdu) => pdu,
@@ -122,7 +137,7 @@ impl<R: Read, W: Write, D: BlockDevice> Connection<R, W, D> {
         let mut exchange = chap::Exchange::default();
         let mut first = true;
         loop {
-            let request = match Pdu::read_from(&mut self.reader) {
+            let request = match Pdu::read_limited(&mut self.reader, MAX_LOGIN_DATA) {
                 Ok(pdu) => pdu,
                 Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
                 Err(e) => return Err(e),
@@ -302,7 +317,7 @@ impl<R: Read, W: Write, D: BlockDevice> Connection<R, W, D> {
             self.send_without_status(r2t)?;
             r2t_sn += 1;
             loop {
-                let pdu = Pdu::read_from(&mut self.reader)?;
+                let pdu = Pdu::read_limited(&mut self.reader, MAX_SESSION_DATA)?;
                 if pdu.opcode() != opcode::DATA_OUT || pdu.itt() != command.itt() {
                     if self.deferred.len() == MAX_DEFERRED_PDUS {
                         return Err(io::Error::new(
@@ -448,7 +463,7 @@ impl<R: Read, W: Write, D: BlockDevice> Connection<R, W, D> {
     fn next_pdu(&mut self) -> io::Result<Pdu> {
         match self.deferred.pop_front() {
             Some(pdu) => Ok(pdu),
-            None => Pdu::read_from(&mut self.reader),
+            None => Pdu::read_limited(&mut self.reader, MAX_SESSION_DATA),
         }
     }
 
@@ -501,15 +516,15 @@ fn residual(expected: usize, actual: usize) -> (u8, u32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
     use std::thread;
 
-    const IQN: &str = "iqn.2026-12.local.rsvault:test";
+    pub const IQN: &str = "iqn.2026-12.local.rsvault:test";
     const ITT: u32 = 7;
 
-    struct OneBlock;
+    pub struct OneBlock;
 
     impl BlockDevice for OneBlock {
         fn block_count(&self) -> u64 {
@@ -526,14 +541,14 @@ mod tests {
         }
     }
 
-    fn chap() -> Chap {
+    pub fn chap() -> Chap {
         Chap {
             username: IQN.to_owned(),
             secret: zeroize::Zeroizing::new("0123456789abcdef".to_owned()),
         }
     }
 
-    fn login_request(client: &mut TcpStream, flags: u8, keys: &[(&str, &str)]) -> text::Pairs {
+    pub fn login_request(client: &mut TcpStream, flags: u8, keys: &[(&str, &str)]) -> text::Pairs {
         let mut login = Pdu::new(opcode::LOGIN_REQUEST);
         login.set_immediate();
         login.bhs[1] = flags;
@@ -550,7 +565,7 @@ mod tests {
     }
 
     /// Logs in over CHAP straight from the security stage to full feature phase.
-    fn chap_login(client: &mut TcpStream) {
+    pub fn chap_login(client: &mut TcpStream) {
         login_request(
             client,
             0,
@@ -610,7 +625,7 @@ mod tests {
                 target,
                 device,
             )
-            .run()
+            .run(|_| Ok(()))
         });
         let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
         chap_login(&mut client);

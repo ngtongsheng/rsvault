@@ -316,6 +316,41 @@ mod rt_01_variants {
     }
 }
 
+/// RT-12: a 48-byte login header from anyone on this machine made the target set aside the 16 MiB it declared and
+/// wait for it. Secure behaviour: the connection ends at the header.
+#[test]
+fn rt_12_oversized_login_is_refused_at_the_header() {
+    use std::io::{Read, Write};
+    use std::time::Duration;
+
+    const IQN: &str = "iqn.2026-12.local.rsvault:oversized";
+    let listener = bind_loopback(0).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let chap = Chap {
+        username: IQN.to_owned(),
+        secret: Zeroizing::new("service-only-key".to_owned()),
+    };
+    let disk = MemDisk(vec![0; 8 * BLOCK_SIZE]);
+    thread::spawn(move || serve(listener, IQN, "oversized", disk, chap));
+
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    // Shorter than the login deadline, which would also end the connection.
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut header = Pdu::new(opcode::LOGIN_REQUEST).bhs;
+    header[5..8].copy_from_slice(&[0xff; 3]);
+    stream.write_all(&header).unwrap();
+    let ended = match stream.read(&mut [0; 1]) {
+        Ok(n) => n == 0,
+        Err(e) => e.kind() == io::ErrorKind::ConnectionReset,
+    };
+    assert!(
+        ended,
+        "RT-12: the target is waiting for 16 MiB of login data"
+    );
+}
+
 /// RT-09: `volume_acl::restrict` (src/volume_acl.rs) runs icacls on the volume root only, after the format has
 /// left the root open to `Authenticated Users` (modify). A folder a local user plants in that window with its
 /// own protected DACL keeps it: propagation skips protected children, and the read-back checks only the root.

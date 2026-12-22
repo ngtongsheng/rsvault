@@ -4,7 +4,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::thread;
 use std::time::Duration;
 
@@ -85,12 +85,12 @@ pub fn check_absent_or_empty_folder(folder: &Path) -> Result<(), Error> {
     ensure_empty(folder)
 }
 
-/// A checked mount folder, held open without `FILE_SHARE_DELETE` so that while it lives the folder cannot be
-/// renamed, removed or swapped for a junction, nor any folder above it renamed.
+/// A checked mount folder. It and every folder above it are held open without `FILE_SHARE_DELETE`, so while this
+/// lives none of them can be renamed, removed or swapped for a junction.
 #[derive(Debug)]
 pub struct HeldFolder {
     path: PathBuf,
-    _handle: File,
+    _handles: Vec<File>,
 }
 
 /// Where `on` mounts the volume, with the folder held from the client's check until attach returns.
@@ -116,18 +116,36 @@ impl MountPoint {
     }
 }
 
+const FILE_TRAVERSE: u32 = 0x0000_0020;
 const FILE_SHARE_READ: u32 = 0x0000_0001;
 const FILE_SHARE_WRITE: u32 = 0x0000_0002;
 
-/// The service, run while impersonating the client: `folder` must be an existing empty directory the client
-/// can write, and not a junction or symlink, so SYSTEM never mounts where the client could not. Never creates
-/// anything on the client's say-so.
-pub fn check_mount_folder(folder: &Path) -> Result<HeldFolder, Error> {
-    // Opening the folder itself for write checks its ACL against the client; opening the reparse point rather
-    // than its target means a link is seen as a link, not followed. No delete sharing: the path cannot change
-    // under the handle.
-    let opened = OpenOptions::new()
-        .write(true)
+/// The drive letter and the folder names of a plain local path (`C:\a\b`), lower-cased for comparison. `None` for
+/// a relative, UNC or device path, or one with `..`.
+fn local_parts(path: &Path) -> Option<(u8, Vec<String>)> {
+    let mut components = path.components();
+    let Component::Prefix(prefix) = components.next()? else {
+        return None;
+    };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+        return None;
+    };
+    if components.next()? != Component::RootDir {
+        return None;
+    }
+    let names = components
+        .map(|component| match component {
+            Component::Normal(name) => Some(name.to_str()?.to_lowercase()),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    Some((letter.to_ascii_lowercase(), names))
+}
+
+/// Opens one folder of the mount path so that it cannot be renamed or removed while the handle lives.
+fn hold_folder(folder: &Path, access: &mut OpenOptions) -> Result<File, Error> {
+    // Opening the reparse point rather than its target means a link is seen as a link, not followed.
+    let opened = access
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(folder)
@@ -145,10 +163,49 @@ pub fn check_mount_folder(folder: &Path) -> Result<HeldFolder, Error> {
         let error = folder_error(folder, &"is not a folder", io::ErrorKind::InvalidInput);
         return Err(Error::new(ErrorKind::Conflict, error.to_string()));
     }
+    Ok(opened)
+}
+
+/// The service, run while impersonating the client: `folder` must be an existing empty directory the client
+/// can write, with no junction or symlink anywhere in its path, so SYSTEM never mounts where the client could
+/// not. Never creates anything on the client's say-so.
+pub fn check_mount_folder(folder: &Path) -> Result<HeldFolder, Error> {
+    let parts = local_parts(folder).ok_or_else(|| {
+        folder_error(
+            folder,
+            &"is not a full path on a local drive",
+            io::ErrorKind::InvalidInput,
+        )
+    })?;
+    // From the drive root down, so each folder is already pinned when the next one is opened through it.
+    let mut ancestors: Vec<&Path> = folder.ancestors().skip(1).collect();
+    ancestors.reverse();
+    let mut handles = Vec::with_capacity(ancestors.len() + 1);
+    for ancestor in ancestors {
+        // Traverse is the least access that Windows applies the sharing mode to; a client may pass through
+        // folders it cannot list.
+        handles.push(hold_folder(
+            ancestor,
+            OpenOptions::new().access_mode(FILE_TRAVERSE),
+        )?);
+    }
+    // Write access checks the folder's ACL against the client.
+    handles.push(hold_folder(folder, OpenOptions::new().write(true))?);
+    // The client's logon session can map a drive letter of its own (`subst`), which only holds while
+    // impersonating: SYSTEM would later resolve the same path on the real drive.
+    let real = fs::canonicalize(folder).map_err(|e| folder_error(folder, &e, e.kind()))?;
+    if local_parts(&real).as_ref() != Some(&parts) {
+        return Err(folder_error(
+            folder,
+            &format!("is really {}; use that path", real.display()),
+            io::ErrorKind::InvalidInput,
+        )
+        .into());
+    }
     ensure_empty(folder)?;
     Ok(HeldFolder {
         path: folder.to_owned(),
-        _handle: opened,
+        _handles: handles,
     })
 }
 
@@ -346,7 +403,9 @@ mod tests {
                 std::env::temp_dir().join(format!("rsvault-test-{}-{name}", std::process::id()));
             let _ = fs::remove_dir_all(&path);
             fs::create_dir_all(&path).unwrap();
-            Self(path)
+            // The temp dir may be given by a short (8.3) name, which the check refuses.
+            let real = fs::canonicalize(&path).unwrap();
+            Self(real.to_str().unwrap().trim_start_matches(r"\\?\").into())
         }
     }
 
@@ -427,21 +486,130 @@ mod tests {
         assert!(refusal(&file).contains("is not a folder"));
     }
 
+    fn junction(link: &Path, target: &Path) {
+        // mklink /J needs no privilege, unlike a directory symlink; both are reparse points.
+        let made = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "mklink /J failed: {made:?}");
+    }
+
     #[test]
     fn rejects_a_junction_to_an_empty_folder() {
         let dir = TempDir::new("mount-junction");
         let target = dir.0.join("target");
         let link = dir.0.join("link");
         fs::create_dir(&target).unwrap();
-        // mklink /J needs no privilege, unlike a directory symlink; both are reparse points.
-        let made = Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(&link)
-            .arg(&target)
+        junction(&link, &target);
+        assert!(refusal(&link).contains("junction or symbolic link"));
+    }
+
+    /// RT-11: the junction could be pointed elsewhere between the check and the mount.
+    #[test]
+    fn rejects_an_empty_folder_below_a_junction() {
+        let dir = TempDir::new("mount-ancestor-junction");
+        let target = dir.0.join("target");
+        let link = dir.0.join("link");
+        fs::create_dir_all(target.join("sub").join("leaf")).unwrap();
+        junction(&link, &target);
+        for leaf in [link.join("sub"), link.join("sub").join("leaf")] {
+            assert!(refusal(&leaf).contains("junction or symbolic link"));
+        }
+    }
+
+    #[test]
+    fn every_folder_above_a_held_folder_stays_put_until_dropped() {
+        let dir = TempDir::new("hold-ancestors");
+        let top = dir.0.join("top");
+        let leaf = top.join("middle").join("leaf");
+        fs::create_dir_all(&leaf).unwrap();
+        let held = check_mount_folder(&leaf).unwrap();
+        // The check's own handles, not just the open leaf: each folder refuses a delete-access open.
+        const DELETE: u32 = 0x0001_0000;
+        let open_for_delete = |folder: &Path| {
+            OpenOptions::new()
+                .access_mode(DELETE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(folder)
+        };
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        for folder in [&leaf, leaf.parent().unwrap(), &top] {
+            let error = open_for_delete(folder).unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(ERROR_SHARING_VIOLATION));
+        }
+        drop(held);
+        for folder in [&leaf, leaf.parent().unwrap(), &top] {
+            open_for_delete(folder).unwrap();
+        }
+    }
+
+    /// RT-13: a drive letter mapped in the client's session means nothing, or something else, to SYSTEM.
+    #[test]
+    fn rejects_a_folder_on_a_mapped_drive_letter() {
+        struct Mapped(String);
+        impl Drop for Mapped {
+            fn drop(&mut self) {
+                let _ = Command::new("subst").args([&self.0, "/D"]).output();
+            }
+        }
+        let dir = TempDir::new("mount-subst");
+        fs::create_dir(dir.0.join("leaf")).unwrap();
+        let letter = (b'G'..=b'Z')
+            .rev()
+            .map(|letter| format!("{}:", char::from(letter)))
+            .find(|drive| !Path::new(&format!("{drive}\\")).exists())
+            .unwrap();
+        let made = Command::new("subst")
+            .arg(&letter)
+            .arg(&dir.0)
             .output()
             .unwrap();
-        assert!(made.status.success(), "mklink /J failed: {made:?}");
-        assert!(refusal(&link).contains("junction or symbolic link"));
+        assert!(made.status.success(), "subst failed: {made:?}");
+        let mapped = Mapped(letter);
+        let error = refusal(Path::new(&format!("{}\\leaf", mapped.0)));
+        assert!(error.contains("is really"), "{error}");
+    }
+
+    /// A parent such as `C:\Windows\Temp` lets ordinary accounts pass through but not list it.
+    #[test]
+    fn accepts_a_folder_below_one_the_client_cannot_list() {
+        let icacls = |folder: &Path, args: &[&str]| {
+            let done = Command::new("icacls")
+                .arg(folder)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "icacls failed: {done:?}");
+        };
+        let dir = TempDir::new("mount-unlisted");
+        let parent = dir.0.join("parent");
+        let leaf = parent.join("leaf");
+        fs::create_dir_all(&leaf).unwrap();
+        icacls(&leaf, &["/inheritance:r", "/grant:r", "*S-1-1-0:F"]);
+        icacls(&parent, &["/inheritance:r", "/grant:r", "*S-1-1-0:(S,X)"]);
+        let listed = fs::read_dir(&parent).is_ok();
+        let checked = check_mount_folder(&leaf).map(drop);
+        icacls(&parent, &["/reset"]);
+        assert!(
+            !listed,
+            "the parent could be listed, so this proves nothing"
+        );
+        checked.unwrap();
+    }
+
+    #[test]
+    fn rejects_paths_that_are_not_plain_local_ones() {
+        for path in [
+            r"relative\folder",
+            r"C:relative",
+            r"\\localhost\share\folder",
+            r"C:\Windows\..\Windows",
+        ] {
+            assert!(refusal(Path::new(path)).contains("not a full path on a local drive"));
+        }
     }
 
     fn owned(paths: &[&str]) -> Vec<String> {

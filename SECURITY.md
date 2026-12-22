@@ -1,6 +1,6 @@
 # Security
 
-rsvault v0.1.0 is a beta. No outside human has reviewed it, and the vault format and the command line may change before 1.0. Do not rely on it for secrets whose loss would be serious.
+rsvault v0.1.1 is a beta. No outside human has reviewed it, and the vault format and the command line may change before 1.0. Do not rely on it for secrets whose loss would be serious.
 
 ## Supported versions
 
@@ -49,6 +49,10 @@ A vault is one encrypted file; rsvault mounts it as a folder or drive only while
   vault files you trust; while it runs, other members' on, off and status requests wait.
 - A group member can make the service pipe busy for others, and the service log (`service.log` in the install
   folder) has no size limit, so a member can fill the system drive.
+- v0.1.0 only, update if you have it: a group member can mount their own vault over an empty folder they have no rights to
+  (RT-11, RT-13), and any local account can make the service use a lot of memory while a vault is on (RT-12). Later
+  versions fix these.
+- A local user can keep a vault's loopback connections busy and delay or block turning it on (RT-12).
 - The first time a new vault is turned on, there is a short window between formatting and locking the volume.
   A local user who wins that race can keep a folder of their own inside the new vault (RT-09). Turn a new vault on
   when the machine is otherwise idle, and check the vault's root folder after the first `on`. Existing vaults

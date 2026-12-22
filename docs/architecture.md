@@ -5,7 +5,7 @@ folder or drive that any program can use. While it is off, there is only the fil
 comes from a loopback iSCSI disk, how the keys are derived, where the trust boundaries sit, what `on` and `off` do,
 and what an attacker-style review found in our own code.
 
-It describes rsvault v0.1.0, a beta that no outside human has reviewed. [SECURITY.md](../SECURITY.md) has the short
+It describes rsvault v0.1.1, a beta that no outside human has reviewed. [SECURITY.md](../SECURITY.md) has the short
 version of what it protects against and what it does not.
 
 ## The problem
@@ -67,7 +67,7 @@ damage it.
 
 The service never opens a path because the client named it. For `on` it impersonates the client, opens the vault file
 and checks the mount folder with the client's own rights, then serves the open handle, not the path. The mount folder
-is opened without following junctions and held without delete sharing until the mount is done.
+and every folder above it are opened without following junctions and held without delete sharing until the mount is done.
 
 ## The vault file
 

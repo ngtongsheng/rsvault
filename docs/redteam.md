@@ -169,8 +169,7 @@ be reachable off this machine"; the pipe check stops another user squatting the 
   pipe DACL (`src/service.rs`).
 - No SYSTEM path-confusion in `on`: the service reads the registry, opens the vault file and checks the mount folder
   all while impersonating the client, so it never touches a path the client could not (`src/service.rs`).
-- Mount-folder TOCTOU is closed: the folder is opened with `FILE_FLAG_OPEN_REPARSE_POINT` (junctions rejected) and
-  held without delete sharing until attach returns (`src/mount.rs`; tests cover rename/remove/junction).
+- Mount-folder path swaps: an earlier version of this list called this closed, which was wrong, see RT-11 and RT-13.
 - The vault header is AEAD-authenticated with every field as AAD, so header tampering reads back as `wrong_password`
   (`src/vault/crypto.rs`, `src/vault/header.rs`).
 - SID handling is injection-safe: `validate_sid`/`pipe_sddl` reject anything that could break the SDDL string
@@ -179,8 +178,8 @@ be reachable off this machine"; the pipe check stops another user squatting the 
   not echo input (`src/ipc.rs`).
 - The registry rejects relative paths, duplicate name/file/mount (case-insensitive) and unknown fields; names are
   constrained to `a-z0-9-` so they cannot inject an IQN, path or NTFS label (`src/registry.rs`).
-- iSCSI framing bounds the data segment and caps deferred PDUs, so a peer withholding Data-Out cannot grow memory
-  without limit (`src/iscsi/pdu.rs`, `src/iscsi/connection.rs`).
+- iSCSI deferred PDUs are capped, so a peer withholding Data-Out cannot grow memory without limit
+  (`src/iscsi/connection.rs`). PDU size before login was not bounded in v0.1.0, see RT-12.
 - SCSI range checks refuse reads/writes past the disk and into the backup-header region
   (`src/iscsi/scsi.rs`, `src/vault/mod.rs`).
 - `create` writes both headers last, so an interrupted fill cannot leave an unlockable partial file
@@ -277,6 +276,62 @@ variants. Case files were parsed with the PowerShell parser (0 errors each); non
   `GetTokenInformation(TokenUser)`), as the marker and ownership checks already do.
 - PoC: none. Status: accepted (debt, `docs/debt.md`): no practical attack path found. **by code reading**.
 
+## Follow-up review
+
+Found on 2026-12-22 in the code released as v0.1.0. Fixed after that release.
+
+### RT-11 A junction above the mount folder can be swapped between the check and the mount
+- Severity: **high**, conditional: the attacker needs an existing empty folder at the protected target.
+- Attacker: T2, turning on a vault of their own.
+- Code: `check_mount_folder` (`src/mount.rs`) checked and held only the mount folder itself. A junction above it was
+  neither refused nor held, and `attach` later passes the path, not the handle, to `AddAccessPath` as SYSTEM.
+- Attack steps: mount at `<junction>\leaf`, then point the junction at a protected folder between the check and the
+  mount. SYSTEM mounts the attacker's volume, which they can write, at `<protected>\leaf`.
+- Evidence: a standalone program held the leaf open the same way, replaced the junction above it, and the same path
+  then led to the other folder. Confirmed live on v0.1.0 by `scripts/redteam/cases/RT-11-junction-above.ps1`: a member's
+  vault was mounted on a folder only administrators can write. **proven**.
+- Fix: every folder from the drive root to the mount folder is opened without following links, refused if it is a
+  reparse point, and held without delete sharing until attach returns. A mount folder below a junction, or in a
+  folder that a sync client marks as a reparse point, is now refused.
+- Tests: `mount::tests::rejects_an_empty_folder_below_a_junction`,
+  `mount::tests::every_folder_above_a_held_folder_stays_put_until_dropped`. Status: fixed,
+  confirmed by the elevated run below.
+- Checked, not a finding: Windows lets the folder's owner turn the *empty* mount folder itself into a junction while it is held,
+  because that needs only attribute access, which sharing modes do not cover (checked with a standalone program; the
+  folders above are not empty and are refused). `RT-11-junction-leaf.ps1` does this
+  after the check: `AddAccessPath` did not follow the junction, on v0.1.0 or on the fixed build.
+
+### RT-12 An iSCSI login header makes the service set aside 16 MiB, on any number of connections
+- Severity: **medium** (availability).
+- Attacker: T1, while any vault is on.
+- Code: `Pdu::read_from` (`src/iscsi/pdu.rs`) allocated the declared data length, up to 16 MiB, before login;
+  `serve_until` (`src/iscsi/mod.rs`) started a thread for every connection, with no time limit.
+- Evidence: 32 connections sending 48 bytes each took the target from 0.8 MB to 516 MB of private memory. **proven**.
+- Fix: a PDU is refused at its header if it declares more than 8 KiB during login or 256 KiB (the size we announce)
+  after it. A target serves 16 connections at once and drops others. A connection that has not proved the CHAP
+  secret ends 10 seconds after it was accepted, however it spends them; discovery sessions prove nothing, so the
+  limit stays on for them. A connection reset before it is accepted no longer ends the target.
+- Tests: `rt_12_oversized_login_is_refused_at_the_header` (`tests/redteam.rs`),
+  `iscsi::pdu::tests::decode_refuses_data_over_the_limit_before_reading_it`, and in `iscsi::tests`
+  `connections_over_the_cap_are_dropped_until_one_ends`, `a_peer_that_trickles_its_login_is_cut_off`,
+  `a_discovery_session_keeps_the_deadline`, `an_authenticated_session_may_stay_idle`. Status: fixed; the Microsoft
+  initiator works within these limits (smoke test in the elevated run below).
+- Residual: a local user can keep all 16 connections busy and so delay or block an `on`. No data access. See
+  `docs/debt.md`.
+
+### RT-13 The mount folder is checked on the client's drive letters but mounted on the system's
+- Severity: **high**, conditional as RT-11. Found while fixing RT-11.
+- Attacker: T2, turning on a vault of their own.
+- Code: `check_mount_folder` runs while impersonating the client, and Windows then resolves drive letters through the
+  client's logon session, where any user can map a letter of their own (as `subst` does). `attach` resolves the same
+  path as SYSTEM, on the real drive.
+- Attack steps: map a letter to a folder that holds a copy of the protected path, and mount there. The check passes on
+  the copy; SYSTEM mounts at the real path.
+- Evidence: **by code reading**; the mount as SYSTEM was not run.
+- Fix: the held folder's final path, as Windows reports it, must be the path that was asked for. This also refuses
+  short (8.3) names; the error shows the path to use.
+- Test: `mount::tests::rejects_a_folder_on_a_mapped_drive_letter`. Status: fixed, local tests only.
+
 ## Security notes
 
 Moved to [SECURITY.md](../SECURITY.md).
@@ -298,3 +353,14 @@ Findings of the live runs, all fixed before the final run:
 - Run 2: the RT-08 case matched `READ ` inside `DENIED-READ `. Fixed in the case.
 
 The Microsoft iSCSI initiator accepts the one-way CHAP credential (the smoke test mounts and reads a vault). RT-09 and RT-10 stay accepted as debt, so no live case exists for them.
+
+2026-12-22, the same runner with the released v0.1.0 MSI as baseline and the v0.1.1 code as the fixed build. The log ended `done` and cleanup was verified.
+
+| Case | v0.1.0 | Fixed |
+|---|---|---|
+| RT-01, RT-07, RT-08 | SAFE | SAFE |
+| RT-11 junction above the mount folder | VULNERABLE: a member's vault was mounted on a protected folder | SAFE: the mount folder was refused |
+| RT-11 junction in place of the empty mount folder | SAFE: swapped in time, nothing mounted on the protected folder | SAFE: the same |
+| Smoke (member) | n/a | PASS |
+
+An earlier run of the fixed build failed every `on`: the check asked for read access to each parent folder, which ordinary accounts lack on `C:\Windows\Temp`. It now asks for traverse access only, with a test. RT-12 and RT-13 have no live attack case.

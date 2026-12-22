@@ -6,7 +6,7 @@
 #   -Cleanup   only removes what a run creates: rsvrt-* accounts, rsvault-redteam-* folders, the installed rsvault MSI.
 param(
     [string]$BaselineMsi = 'target\redteam\baseline.msi',
-    [string]$FixedMsi = 'target\wix\rsvault-0.1.0-x86_64.msi',
+    [string]$FixedMsi = 'target\wix\rsvault-0.1.1-x86_64.msi',
     [switch]$SelfTest,
     [switch]$Cleanup
 )
