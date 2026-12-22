@@ -1,5 +1,6 @@
 # Install-time tasks the MSI runs as SYSTEM (deferred custom actions):
-# install: verify the rsvault Users group and SID, add the installing user, restrict allowed-user to the group.
+# install: verify the rsvault Users group and SID, add the installing user, restrict allowed-user to both. Without
+# -UserSid (a repair, or an install run as SYSTEM) only the group is granted.
 # uninstall: make sure the service and its log are gone and remove the rsvault Users group.
 # The CA's PowerShell is 32-bit (SystemFolder is SysWOW64 in the x64 package), so use .NET SID classes and
 # net.exe instead of the 64-bit-only LocalAccounts cmdlets.
@@ -48,7 +49,9 @@ function Get-LocalGroupNames {
 
 function Install-Rsvault {
     Assert-Sid -Value $GroupSid -Name 'group SID'
-    Assert-Sid -Value $UserSid -Name 'installing user SID'
+    if ($UserSid) {
+        Assert-Sid -Value $UserSid -Name 'installing user SID'
+    }
 
     $marker = Join-Path $PSScriptRoot $MarkerName
     if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) {
@@ -68,6 +71,13 @@ function Install-Rsvault {
         throw "local group '$GroupName' has SID $actualSid, expected $GroupSid"
     }
 
+    if ($UserSid) {
+        Add-InstallingUser
+    }
+    Set-MarkerAccess -Path $marker
+}
+
+function Add-InstallingUser {
     $account = Get-AccountName -Sid $UserSid
     if (-not $account) {
         throw "cannot resolve the installing user SID $UserSid"
@@ -88,12 +98,18 @@ function Install-Rsvault {
             throw "net localgroup failed adding ${account}: $($addOutput -join ' ')"
         }
     }
+}
 
-    $icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
-    $output = & $icacls $marker '/inheritance:r' '/grant:r' '*S-1-5-18:(F)' '/grant:r' '*S-1-5-32-544:(F)' "/grant:r" "*${GroupSid}:(R)"
-    if ($LASTEXITCODE -ne 0) {
-        throw "icacls failed on ${marker}: $($output -join ' ')"
+# Replaces the whole access list in one step, so no entry of an earlier installing user survives.
+function Set-MarkerAccess {
+    param([string]$Path)
+    $sddl = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;$GroupSid)"
+    if ($UserSid) {
+        $sddl += "(A;;FR;;;$UserSid)"
     }
+    $security = New-Object System.Security.AccessControl.FileSecurity
+    $security.SetSecurityDescriptorSddlForm($sddl, [System.Security.AccessControl.AccessControlSections]::Access)
+    [System.IO.File]::SetAccessControl($Path, $security)
 }
 
 function Uninstall-Rsvault {

@@ -81,6 +81,9 @@ pub enum Command {
     Service {
         #[arg(long)]
         group_sid: String,
+        /// The user who installed rsvault, admitted besides the group.
+        #[arg(long)]
+        user_sid: Option<String>,
     },
 }
 

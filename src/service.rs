@@ -1,8 +1,9 @@
 //! The `rsvault` Windows service (LocalSystem). It owns the iSCSI target, the initiator connection and the
-//! mount, and serves `on`/`off`/`status` for members of the local group `rsvault Users` over the named pipe.
+//! mount, and serves `on`/`off`/`status` over the named pipe for members of the local group `rsvault Users`
+//! and for the user who installed rsvault, whose sign-in token does not show the new membership yet.
 //!
 //! Client check, on top of the pipe's DACL: the service impersonates the client and opens the install
-//! folder's marker file, which only the group may read. Ownership of a vault that is on is the same kind of
+//! folder's marker file, which only they may read. Ownership of a vault that is on is the same kind of
 //! check: the client must be able to open the vault volume's root, whose DACL `on` limits to the owner,
 //! SYSTEM and Administrators. Passwords are never logged.
 
@@ -32,7 +33,7 @@ type Listener = PipeListener<pipe_mode::Bytes, pipe_mode::Bytes>;
 type Client = DuplexPipeStream<pipe_mode::Bytes>;
 
 pub const SERVICE: &str = "rsvault";
-/// Readable by the `rsvault Users` group; the service opens it while impersonating a pipe client.
+/// Readable by the `rsvault Users` group and the installing user; the service opens it while impersonating a pipe client.
 pub const MARKER: &str = "allowed-user";
 const ERROR_SERVICE_DOES_NOT_EXIST: i32 = 1060;
 const ACCEPT_RETRY: Duration = Duration::from_secs(1);
@@ -90,8 +91,8 @@ fn other(message: impl ToString) -> io::Error {
     io::Error::other(message.to_string())
 }
 
-/// Entry point the SCM starts: `rsvault service --group-sid <sid>`.
-pub fn run(group_sid: &str) -> io::Result<()> {
+/// Entry point the SCM starts: `rsvault service --group-sid <sid> [--user-sid <sid>]`.
+pub fn run(group_sid: &str, user_sid: Option<&str>) -> io::Result<()> {
     let exe = std::env::current_exe()?;
     let dir = exe
         .parent()
@@ -104,7 +105,7 @@ pub fn run(group_sid: &str) -> io::Result<()> {
     // First instance only: if another process already owns the pipe name, fail instead of sharing it.
     let listener = PipeListenerOptions::new()
         .path(ipc::PIPE)
-        .security_descriptor(Some(ipc::pipe_security(group_sid)?))
+        .security_descriptor(Some(ipc::pipe_security(group_sid, user_sid)?))
         .create_duplex::<pipe_mode::Bytes>()
         .inspect_err(|e| host.log(&format!("cannot create {}: {e}", ipc::PIPE)))?;
     let mut listener = Some(listener);
@@ -182,17 +183,17 @@ impl Host {
     /// pipe server can impersonate its client only after reading from the pipe.
     fn checked_request(&self, client: &Client) -> Result<Response, Error> {
         let request: Request = ipc::decode(BufReader::new(client))?;
-        if !self.is_group_member(client)? {
+        if !self.is_allowed_user(client)? {
             return Err(Error::new(
                 ErrorKind::Other,
-                "only members of rsvault Users may use rsvault",
+                "only members of rsvault Users and the user who installed rsvault may use it",
             ));
         }
         request.validate().map_err(Error::other)?;
         Ok(self.handle(client, request))
     }
 
-    fn is_group_member(&self, client: &Client) -> io::Result<bool> {
+    fn is_allowed_user(&self, client: &Client) -> io::Result<bool> {
         can_open_as_client(client, &self.marker, OpenOptions::new().read(true))
     }
 

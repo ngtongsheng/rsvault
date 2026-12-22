@@ -1,7 +1,7 @@
 //! CLI-to-service protocol over the named pipe `\\.\pipe\rsvault`: one JSON line per request and per reply.
 //!
-//! The pipe's DACL admits only SYSTEM and the local group `rsvault Users`; the service checks each client
-//! again (see `service.rs`), and the CLI checks that the pipe is served by the installed service before it
+//! The pipe's DACL admits only SYSTEM, the local group `rsvault Users` and the user who installed rsvault; the
+//! service checks each client again (see `service.rs`), and the CLI checks that the pipe is served by the installed service before it
 //! sends a password, so another user cannot squat the pipe name and collect passwords.
 
 use std::fmt;
@@ -155,15 +155,34 @@ pub fn validate_sid(sid: &str) -> Result<(), String> {
     }
 }
 
-/// Protected DACL: SYSTEM full control, the `rsvault Users` group read/write (which on a pipe includes
-/// creating instances), nobody else.
-pub fn pipe_sddl(group_sid: &str) -> Result<String, String> {
-    validate_sid(group_sid)?;
-    Ok(format!("D:P(A;;GA;;;SY)(A;;GRGW;;;{group_sid})"))
+/// A SID of one local, domain or Entra ID account. Refuses well-known SIDs such as Everyone, which are valid
+/// SIDs but would open the pipe to other users.
+fn validate_user_sid(sid: &str) -> Result<(), String> {
+    validate_sid(sid)?;
+    if ["S-1-5-21-", "S-1-12-1-"]
+        .iter()
+        .any(|prefix| sid.starts_with(prefix))
+    {
+        Ok(())
+    } else {
+        Err(format!("{sid:?} is not a user account SID"))
+    }
 }
 
-pub fn pipe_security(group_sid: &str) -> io::Result<SecurityDescriptor> {
-    let sddl = pipe_sddl(group_sid).map_err(io::Error::other)?;
+/// Protected DACL: SYSTEM full control, the `rsvault Users` group read/write (which on a pipe includes
+/// creating instances), the installing user, if given, the same as the group, nobody else.
+pub fn pipe_sddl(group_sid: &str, user_sid: Option<&str>) -> Result<String, String> {
+    validate_sid(group_sid)?;
+    let mut sddl = format!("D:P(A;;GA;;;SY)(A;;GRGW;;;{group_sid})");
+    if let Some(user_sid) = user_sid {
+        validate_user_sid(user_sid)?;
+        sddl.push_str(&format!("(A;;GRGW;;;{user_sid})"));
+    }
+    Ok(sddl)
+}
+
+pub fn pipe_security(group_sid: &str, user_sid: Option<&str>) -> io::Result<SecurityDescriptor> {
+    let sddl = pipe_sddl(group_sid, user_sid).map_err(io::Error::other)?;
     SecurityDescriptor::deserialize(&U16CString::from_str(sddl).map_err(io::Error::other)?)
 }
 
@@ -213,6 +232,7 @@ mod tests {
 
     const APP_DIR: &str = r"C:\Users\test\AppData\Roaming\rsvault";
     const GROUP_SID: &str = "S-1-5-21-1-2-3-1001";
+    const USER_SID: &str = "S-1-5-21-1-2-3-1002";
 
     /// The testing user's SID from `whoami /user /fo csv /nh`: `"host\user","S-1-5-21-..."`.
     fn current_user_sid() -> Result<String, String> {
@@ -380,12 +400,23 @@ mod tests {
     /// Windows accepts the DACL and a client of the allowed group gets through it.
     #[test]
     fn pipe_with_the_group_dacl_carries_a_request() {
-        use interprocess::os::windows::named_pipe::PipeListenerOptions;
         let sid = current_user_sid().unwrap();
-        let path = format!(r"\\.\pipe\rsvault-test-{}", std::process::id());
+        carries_a_request("group", pipe_security(&sid, None).unwrap());
+    }
+
+    /// The installing user gets through without being in the group.
+    #[test]
+    fn pipe_with_the_user_dacl_carries_a_request() {
+        let sid = current_user_sid().unwrap();
+        carries_a_request("user", pipe_security(GROUP_SID, Some(&sid)).unwrap());
+    }
+
+    fn carries_a_request(case: &str, security: SecurityDescriptor) {
+        use interprocess::os::windows::named_pipe::PipeListenerOptions;
+        let path = format!(r"\\.\pipe\rsvault-test-{case}-{}", std::process::id());
         let listener = PipeListenerOptions::new()
             .path(path.as_str())
-            .security_descriptor(Some(pipe_security(&sid).unwrap()))
+            .security_descriptor(Some(security))
             .create_duplex::<pipe_mode::Bytes>()
             .unwrap();
         let server = std::thread::spawn(move || {
@@ -417,7 +448,7 @@ mod tests {
     fn pipe_descriptor_round_trips_to_protected_system_and_group_only() {
         use interprocess::os::windows::security_descriptor::AsSecurityDescriptorExt;
         const DACL_SECURITY_INFORMATION: u32 = 0x4;
-        let sddl = pipe_security(GROUP_SID)
+        let sddl = pipe_security(GROUP_SID, None)
             .unwrap()
             .serialize(DACL_SECURITY_INFORMATION, |s| s.to_string_lossy())
             .unwrap();
@@ -432,14 +463,46 @@ mod tests {
     #[test]
     fn sddl_admits_only_system_and_the_group() {
         assert_eq!(
-            pipe_sddl(GROUP_SID).unwrap(),
+            pipe_sddl(GROUP_SID, None).unwrap(),
             format!("D:P(A;;GA;;;SY)(A;;GRGW;;;{GROUP_SID})")
         );
         assert!(
-            pipe_sddl("S-1-5-21)(A;;GA;;;WD")
+            pipe_sddl("S-1-5-21)(A;;GA;;;WD", None)
                 .unwrap_err()
                 .contains("not a SID")
         );
+    }
+
+    #[test]
+    fn sddl_gives_the_installing_user_the_rights_of_the_group() {
+        assert_eq!(
+            pipe_sddl(GROUP_SID, Some(USER_SID)).unwrap(),
+            format!("D:P(A;;GA;;;SY)(A;;GRGW;;;{GROUP_SID})(A;;GRGW;;;{USER_SID})")
+        );
+        let entra = "S-1-12-1-1-2-3-4";
+        assert!(
+            pipe_sddl(GROUP_SID, Some(entra))
+                .unwrap()
+                .ends_with(&format!("(A;;GRGW;;;{entra})"))
+        );
+    }
+
+    /// Everyone, Authenticated Users, SYSTEM and BUILTIN\Users parse as SIDs but are not one user.
+    #[test]
+    fn sddl_rejects_a_user_sid_that_is_not_one_account() {
+        for sid in [
+            "",
+            "S-1-5-21-1)(A;;GA;;;WD",
+            "S-1-1-0",
+            "S-1-5-11",
+            "S-1-5-18",
+            "S-1-5-32-545",
+        ] {
+            assert!(
+                pipe_sddl(GROUP_SID, Some(sid)).is_err(),
+                "{sid:?} should be rejected"
+            );
+        }
     }
 
     #[test]

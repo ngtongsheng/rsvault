@@ -65,8 +65,11 @@ fn main() -> ExitCode {
             password_stdin,
         } => delete(name, yes, password_stdin, interactive),
         Command::Status => status(interactive),
-        Command::Service { group_sid } => {
-            return hidden(service::run(&group_sid));
+        Command::Service {
+            group_sid,
+            user_sid,
+        } => {
+            return hidden(service::run(&group_sid, user_sid.as_deref()));
         }
     };
     match outcome {

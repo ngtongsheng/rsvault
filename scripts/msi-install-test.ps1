@@ -341,7 +341,7 @@ try {
     $resumeInstalled = $false
     if ($existingSvc) {
         $existingBin = "$($existingSvc.PathName)"
-        if ($existingBin -match '--user-sid|--app-dir') {
+        if ($existingBin -match '--app-dir') {
             throw "legacy pre-MSI rsvault service is installed ($existingBin). Remove it from normal PowerShell first (accept UAC): & `"C:\Program Files\rsvault\rsvault.exe`" uninstall"
         }
         if (($existingBin -match 'service\s+--group-sid\s+S-1-') -and (Test-Path -LiteralPath $ExePath) -and (Test-Path -LiteralPath $MarkerPath)) {
@@ -373,7 +373,7 @@ try {
         throw "service rsvault account is $($svc.StartName), expected LocalSystem"
     }
     $svcBin = "$($svc.PathName)"
-    if ($svcBin -match '--user-sid|--app-dir') { throw "service rsvault binPath still has legacy arguments: $svcBin" }
+    if ($svcBin -match '--app-dir') { throw "service rsvault binPath still has legacy arguments: $svcBin" }
     $svcSidMatch = [regex]::Match($svcBin, 'service\s+--group-sid\s+(S-1-[0-9-]+)')
     if (-not $svcSidMatch.Success) { throw "service rsvault binPath lacks service --group-sid: $svcBin" }
     $svcGroupSid = $svcSidMatch.Groups[1].Value
