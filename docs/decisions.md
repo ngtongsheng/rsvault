@@ -1,0 +1,95 @@
+# Decisions
+
+Behaviour and design decisions, newest facts last within each entry. Where a later change replaced a decision, the entry
+ends with a "Superseded" line.
+
+## 2026-12-16 · loopback iSCSI works with Windows' built-in initiator
+Tested first with a plain file and no crypto: the Microsoft initiator logged in to a std-only target on 127.0.0.1,
+the 64 MiB disk was initialised, formatted NTFS and written, and a 32 MiB file hashed the same after disconnect and
+reconnect (plain-file read about 530 MiB/s). No third-party driver is needed. This retired the main risk of the
+design.
+
+## 2026-12-16 · own minimal iSCSI target, no library
+Ladder check on crates.io: `iscsi-target` 1.0.0 (one release, about 200 downloads, tested only against Linux
+open-iscsi, pulls rand 0.8, md5, thiserror 1) and `snowscsi` 0.2.0 (56 downloads, embedded/USB/CD-ROM focus).
+Neither is small and widely used, and neither was proven against the Microsoft initiator. Wrote a std-only target in
+`src/iscsi/`: no digests, one connection per session, ERL 0, InitialR2T=Yes, one LUN of 512-byte blocks.
+Superseded in part: the first version had no authentication; normal sessions now need one-way CHAP with a fresh
+secret per `on` (2026-12-21, `docs/redteam.md` RT-01).
+
+## 2026-12-16 · static review: verdict proceed, findings fixed
+Full static review of about 4,000 lines; 53 tests passed, `clippy --all-targets -D warnings` and `fmt --check` clean.
+Crypto and format were correct and well tested: IEEE 1619 XTS vector 10 KAT; all 174 header bytes tamper-protected
+(the header is 177 bytes since format version 2); wrong password and tamper share one error; Argon2id parameters
+bounded before the run; iSCSI binds 127.0.0.1 only and owns its port before the initiator attaches; passwords are
+redacted from Debug, logs and JSON parse errors. Findings:
+- Medium: the service (SYSTEM) trusted `vaults.toml` paths fed into `unlock` and the mount step.
+- Medium: `off` returned early if `mount::detach` failed, leaving the server and keys live.
+- Medium: `off` on a vault that was not on reported "is off".
+- Low: `receive_write_data` deferred non-DATA_OUT PDUs with no cap.
+- Low: `Registry::save` wrote `app_dir()` regardless of the folder `load_from` used.
+- Nit: the KDF ran before the socket bind.
+Superseded: all fixed by 2026-12-16. See "service acts on vault paths only as the client" below; `off` now stops the
+server and drops the keys even if detach fails and says "is not on" for a vault that is not on; the deferral is
+capped; `Registry::save` writes the folder it loaded from; the port is bound before the KDF runs.
+
+## 2026-12-16 · v1 ships password-only; keyfile is the first optional factor
+A second factor only helps if it feeds key derivation (a post-unlock check is bypassed by anyone with the file and
+password). For a personal local Windows vault the return is low: it does not stop malware running as the unlocked
+user, and every hard factor adds a lockout path. Decision: ship password-only and reserve a factor field in the
+header so a factor can land later without a format rewrite. Order if added: keyfile (cheap, VeraCrypt parity), then
+FIDO2 (portable hardware). TPM or Windows Hello was rejected as the first factor: it is machine-bound, which
+conflicts with opening a vault on another machine.
+
+## 2026-12-16 · future macOS support: same UX, same crypto core, per-OS mount adapter
+Requirement: a Mac user gets the same experience and security as on Windows, but the technology under it may differ;
+a vault is not carried across OSes ("Mac opens a Mac-formatted vault only"). Model:
+- One shared, audited crypto and format core (Argon2id, AES-256-XTS, XChaCha20-Poly1305 key wrap) reused verbatim on
+  both OSes. macOS must not substitute its own encryption (APFS or FileVault images); only presentation and the guest
+  filesystem differ, so the bytes-on-disk crypto stays identical.
+- A per-OS "present as a folder" adapter behind the `BlockDevice` trait, chosen by `cfg!(target_os)`: Windows is the
+  built-in iSCSI initiator, NTFS and a service (today); macOS would be FUSE (macFUSE), APFS and a LaunchDaemon.
+  `create`, `on`, `off` and `status` stay identical.
+- The header tags `guest_fs` and `adapter`, so a Windows/NTFS vault opened on a Mac fails cleanly ("wrong OS")
+  instead of reading garbage. Vaults are OS-scoped by design.
+- Security parity holds (no plaintext at rest, keys in RAM), but macFUSE is a third-party kernel extension: a larger
+  trusted-code surface than Windows' built-in iSCSI. Recorded, not a blocker.
+Only Windows is built. Mount stays behind `BlockDevice`, with no coupling between crypto and mount.
+Superseded in part: there is no `install` command that detects the machine; the Windows service comes from the MSI.
+
+## 2026-12-16 · master and XTS keys page-locked with `region` 4.0.2
+`region::lock(ptr, len)` is safe and returns a `LockGuard` that calls `VirtualUnlock` on drop; the lock rounds to page
+boundaries and returns `Error::last_os_error()` on failure. Key material lives in boxed slots at stable addresses
+(`Locked<T>`), each page-aligned and page-sized (`#[repr(align(4096))]`) so its guard never shares a page with another
+key or heap object: `MasterKey` locks the 64 key bytes, `SectorCipher` locks the expanded `Xts128<Aes256>` schedules.
+Lock failure returns `VaultError::Lock` from `create` and `unlock`, never an unlocked fallback. Drop order is explicit:
+`Locked::drop` sets the value to `None` in place first (`Zeroizing` bytes, or the zeroize-on-drop AES schedule), then
+the guard unlocks the still-mapped pages, then the slot frees. No key bytes are copied to unlocked heap after locking.
+
+## 2026-12-16 · limits of key handling
+- Only the master key and the XTS schedules are page-locked. The password and the wrapping key (KEK) are zeroised on
+  drop but not locked.
+- A forced kill of the service (for example `taskkill /f`) skips Rust `Drop`, so explicit zeroising does not run;
+  process exit reclaims the memory.
+- Hibernation writes RAM, including the locked keys, to `hiberfil.sys` while a vault is on. Not fixed; disable
+  hibernation if that matters.
+- Plaintext in the OS file cache, the Windows search index and thumbnails while a vault is on sits outside the vault.
+  Not fixed.
+- No test inspects the pagefile or the hibernation file, and none forces a real `VirtualLock` refusal.
+- The pipe DACL is checked by a unit test that has Windows parse the descriptor
+  (`ipc::tests::pipe_descriptor_round_trips_to_protected_system_and_group_only`), because PowerShell cannot read the
+  ACL of `\\.\pipe\rsvault`.
+- Not in v0.1.0: password change or rewrap, header repair, SCSI command queueing, a keyfile or FIDO2 factor, multi-user
+  installs, macOS.
+
+## 2026-12-16 · service acts on vault paths only as the client
+The SYSTEM service no longer trusts paths in the user's `vaults.toml`. For `on` it impersonates the client, then reads
+the registry, opens the vault file read/write and checks the mount folder (exists, is a folder, is empty, the client
+can open it for write, not a junction or symlink: opened with `FILE_FLAG_OPEN_REPARSE_POINT`). It keeps the vault file
+handle and serves that handle, not the path, then stops impersonating before the iSCSI target and mount.
+Superseded in part: the mount-folder race that was left open here is closed. The folder is held without delete sharing
+until the mount finishes, and WMI replaced the PowerShell storage cmdlets (`src/mount.rs`, `src/storage.rs`).
+
+## 2026-12-16 · up to ten vaults on at once
+The first version always used port 3260, so only one vault could be on. Each vault now binds the first free port in
+3260-3269 and sets the INQUIRY serial to the vault name, so up to ten vaults can be on at once.

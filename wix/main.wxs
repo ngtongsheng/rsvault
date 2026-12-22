@@ -1,0 +1,148 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Per-machine rsvault installer (WiX v3, built by cargo-wix).
+  The MSI owns the rsvault Users local group, the allowed-user marker ACL, the service and uninstall cleanup.
+  EnsureVaultGroup creates the group and resolves its SID into RSVAULT_GROUP_SID for ServiceInstall Arguments.
+  setup.ps1 runs deferred as SYSTEM: before InstallServices it adds the installing user and locks down the marker;
+  on uninstall (before RemoveFiles) it removes the group and leftover service log.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+
+    <?if $(sys.BUILDARCH) = x64 or $(sys.BUILDARCH) = arm64 ?>
+        <?define PlatformProgramFilesFolder = "ProgramFiles64Folder" ?>
+    <?else ?>
+        <?define PlatformProgramFilesFolder = "ProgramFilesFolder" ?>
+    <?endif ?>
+
+    <Product
+        Id="*"
+        Name="rsvault"
+        Manufacturer="ngtongsheng"
+        UpgradeCode="77600652-3B19-4196-AC68-AD1AD8A0341A"
+        Language="1033"
+        Codepage="1252"
+        Version="$(var.Version)">
+
+        <Package
+            Id="*"
+            Keywords="Installer"
+            Description="Password-locked vault files for Windows"
+            Manufacturer="ngtongsheng"
+            InstallerVersion="450"
+            Languages="1033"
+            Compressed="yes"
+            InstallScope="perMachine"
+            SummaryCodepage="1252" />
+
+        <MajorUpgrade
+            Schedule="afterInstallInitialize"
+            DowngradeErrorMessage="A newer version of [ProductName] is already installed. Setup will now exit." />
+
+        <Media Id="1" Cabinet="media1.cab" EmbedCab="yes" DiskPrompt="CD-ROM #1" />
+        <Property Id="DiskPrompt" Value="rsvault Installation" />
+        <Property Id="RSVAULT_GROUP_SID" Secure="yes" />
+
+        <Directory Id="TARGETDIR" Name="SourceDir">
+            <Directory Id="$(var.PlatformProgramFilesFolder)" Name="PFiles">
+                <Directory Id="APPLICATIONFOLDER" Name="rsvault">
+                    <Component Id="RsvaultFiles" Guid="F3D58B96-A1B7-4916-A9C8-02E04E4389C7">
+                        <File
+                            Id="RsvaultExe"
+                            Name="rsvault.exe"
+                            DiskId="1"
+                            Source="$(var.CargoTargetBinDir)\rsvault.exe"
+                            KeyPath="yes" />
+                        <File
+                            Id="AllowedUserMarker"
+                            Name="allowed-user"
+                            DiskId="1"
+                            Source="wix\allowed-user" />
+                        <File
+                            Id="SetupScript"
+                            Name="setup.ps1"
+                            DiskId="1"
+                            Source="wix\setup.ps1" />
+                        <ServiceInstall
+                            Id="RsvaultService"
+                            Name="rsvault"
+                            DisplayName="rsvault vaults"
+                            Description="Serves unlocked rsvault vaults to members of rsvault Users."
+                            Type="ownProcess"
+                            Start="auto"
+                            ErrorControl="normal"
+                            Vital="yes"
+                            Account="LocalSystem"
+                            Arguments="service --group-sid [RSVAULT_GROUP_SID]" />
+                        <RemoveFolder Id="RemoveApplicationFolder" Directory="APPLICATIONFOLDER" On="uninstall" />
+                        <ServiceControl
+                            Id="RsvaultServiceControl"
+                            Name="rsvault"
+                            Start="install"
+                            Stop="both"
+                            Remove="uninstall"
+                            Wait="yes" />
+                    </Component>
+                </Directory>
+            </Directory>
+        </Directory>
+
+        <Feature
+            Id="MainFeature"
+            Title="rsvault"
+            Description="Installs rsvault, its service, the rsvault Users group and the allowed-user marker."
+            Level="1"
+            ConfigurableDirectory="APPLICATIONFOLDER"
+            AllowAdvertise="no"
+            Display="expand"
+            Absent="disallow">
+            <ComponentRef Id="RsvaultFiles" />
+        </Feature>
+
+        <SetProperty Id="ARPINSTALLLOCATION" Value="[APPLICATIONFOLDER]" After="CostFinalize" />
+
+        <Binary Id="EnsureGroupScript" SourceFile="wix\ensure-group.js" />
+        <CustomAction
+            Id="EnsureVaultGroup"
+            BinaryKey="EnsureGroupScript"
+            JScriptCall="EnsureVaultGroup"
+            Execute="immediate"
+            Return="check" />
+
+        <CustomAction
+            Id="SetupInstall"
+            BinaryKey="WixCA"
+            DllEntry="WixQuietExec"
+            Execute="deferred"
+            Return="check"
+            Impersonate="no" />
+        <CustomAction
+            Id="SetupInstallSetData"
+            Property="SetupInstall"
+            Execute="immediate"
+            Value="&quot;[SystemFolder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#SetupScript]&quot; -Mode install -GroupSid [RSVAULT_GROUP_SID] -UserSid [UserSID]" />
+
+        <CustomAction
+            Id="SetupUninstall"
+            BinaryKey="WixCA"
+            DllEntry="WixQuietExec"
+            Execute="deferred"
+            Return="check"
+            Impersonate="no" />
+        <CustomAction
+            Id="SetupUninstallSetData"
+            Property="SetupUninstall"
+            Execute="immediate"
+            Value="&quot;[SystemFolder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#SetupScript]&quot; -Mode uninstall" />
+
+        <InstallExecuteSequence>
+            <Custom Action="EnsureVaultGroup" After="InstallValidate">NOT (REMOVE = "ALL")</Custom>
+            <Custom Action="SetupInstallSetData" After="EnsureVaultGroup">NOT (REMOVE = "ALL")</Custom>
+            <Custom Action="SetupInstall" After="InstallFiles">NOT (REMOVE = "ALL")</Custom>
+            <Custom Action="SetupUninstallSetData" After="DeleteServices">REMOVE = "ALL"</Custom>
+            <Custom Action="SetupUninstall" After="SetupUninstallSetData">REMOVE = "ALL"</Custom>
+        </InstallExecuteSequence>
+
+    </Product>
+
+</Wix>
+

@@ -1,0 +1,106 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  # Dry run: same build and packaging, no release, artifacts uploaded to the run.
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2.9.3
+      - name: Read version from Cargo.toml
+        id: version
+        shell: pwsh
+        run: |
+          $manifest = Get-Content -LiteralPath Cargo.toml -Raw
+          if ($manifest -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
+            throw 'cannot read package version from Cargo.toml'
+          }
+          "version=$($Matches[1])" >> $env:GITHUB_OUTPUT
+      - name: Check tag matches Cargo.toml version
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if ("v$env:VERSION" -ne $env:GITHUB_REF_NAME) {
+            throw "tag $env:GITHUB_REF_NAME does not match Cargo.toml version $env:VERSION"
+          }
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Test
+        run: cargo test
+      - name: Install WiX and cargo-wix
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-wix.ps1
+      - name: Build MSI
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-msi.ps1
+      - name: Build portable exe
+        run: cargo build --release --locked
+      - name: Package release assets
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $msi = "rsvault-$env:VERSION-x86_64.msi"
+          $zip = "rsvault-$env:VERSION-x86_64.zip"
+          Copy-Item -LiteralPath "target/wix/$msi" -Destination "dist/$msi"
+          Compress-Archive -LiteralPath "target/release/rsvault.exe", "LICENSE-MIT", "LICENSE-APACHE" -DestinationPath "dist/$zip" -Force
+          $lines = foreach ($name in $msi, $zip) {
+            $hash = (Get-FileHash -LiteralPath "dist/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $name"
+          }
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) 'dist/SHA256SUMS'), (($lines -join "`n") + "`n"))
+      - name: Attest MSI provenance
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest@v4.2.2
+        with:
+          subject-path: dist/rsvault-${{ steps.version.outputs.version }}-x86_64.msi
+          subject-name: rsvault-${{ steps.version.outputs.version }}-x86_64.msi
+      - name: Attest zip provenance
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest@v4.2.2
+        with:
+          subject-path: dist/rsvault-${{ steps.version.outputs.version }}-x86_64.zip
+          subject-name: rsvault-${{ steps.version.outputs.version }}-x86_64.zip
+      - name: Upload dry-run artifacts
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+      # Beta is in the title and notes only: the prerelease flag would hide the release from releases/latest.
+      - name: Upload GitHub Release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $notes = "Beta: this release has had no outside security review. See [SECURITY.md](https://github.com/ngtongsheng/rsvault/blob/main/SECURITY.md)."
+          gh release create "$env:GITHUB_REF_NAME" `
+            "dist/rsvault-$env:VERSION-x86_64.msi" `
+            "dist/rsvault-$env:VERSION-x86_64.zip" `
+            "dist/SHA256SUMS" `
+            --verify-tag `
+            --title "$env:GITHUB_REF_NAME (beta)" `
+            --notes $notes `
+            --generate-notes

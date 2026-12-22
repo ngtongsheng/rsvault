@@ -1,0 +1,474 @@
+//! Windows side of on/off: the built-in iSCSI initiator and the NTFS access path (folder or drive letter).
+//! Driven through the storage WMI classes in storage.rs.
+
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
+
+use rsvault::iscsi::chap::Chap;
+
+use crate::output::{Error, ErrorKind};
+use crate::registry::VaultEntry;
+use crate::storage::{self, Disk, PARTITION_STYLE_RAW, Partition, Storage};
+use crate::volume_acl;
+
+/// Where the vault's volume appears.
+pub enum AccessPath<'a> {
+    Folder(&'a Path),
+    Drive(char),
+}
+
+impl AccessPath<'_> {
+    /// The form `MSFT_Partition` lists in `AccessPaths`: always ends in a backslash.
+    pub fn display(&self) -> String {
+        match self {
+            Self::Folder(folder) => {
+                let folder = folder.display().to_string();
+                if folder.ends_with('\\') {
+                    folder
+                } else {
+                    format!("{folder}\\")
+                }
+            }
+            Self::Drive(letter) => format!("{letter}:\\"),
+        }
+    }
+}
+
+impl<'a> AccessPath<'a> {
+    pub fn of(entry: &'a VaultEntry) -> Self {
+        match entry.drive {
+            Some(letter) => Self::Drive(letter),
+            None => Self::Folder(&entry.mount),
+        }
+    }
+}
+
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+/// Opens a directory handle.
+pub const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
+fn folder_error(folder: &Path, e: &impl std::fmt::Display, kind: io::ErrorKind) -> io::Error {
+    io::Error::new(kind, format!("mount folder {}: {e}", folder.display()))
+}
+
+fn ensure_empty(folder: &Path) -> Result<(), Error> {
+    match fs::read_dir(folder)?.next() {
+        None => Ok(()),
+        Some(_) => Err(Error::new(
+            ErrorKind::Conflict,
+            format!("mount folder {} is not empty", folder.display()),
+        )),
+    }
+}
+
+/// The CLI, as the user: creates `folder` if missing, then requires it to be empty.
+pub fn ensure_empty_folder(folder: &Path) -> Result<(), Error> {
+    fs::create_dir_all(folder).map_err(|e| folder_error(folder, &e, e.kind()))?;
+    ensure_empty(folder)
+}
+
+/// `create` check: the mount folder may not exist yet, but if it does it must be an empty folder.
+pub fn check_absent_or_empty_folder(folder: &Path) -> Result<(), Error> {
+    if !folder.exists() {
+        return Ok(());
+    }
+    let meta = fs::metadata(folder).map_err(|e| folder_error(folder, &e, e.kind()))?;
+    if !meta.is_dir() {
+        let error = folder_error(folder, &"is not a folder", io::ErrorKind::InvalidInput);
+        return Err(Error::new(ErrorKind::Conflict, error.to_string()));
+    }
+    ensure_empty(folder)
+}
+
+/// A checked mount folder, held open without `FILE_SHARE_DELETE` so that while it lives the folder cannot be
+/// renamed, removed or swapped for a junction, nor any folder above it renamed.
+#[derive(Debug)]
+pub struct HeldFolder {
+    path: PathBuf,
+    _handle: File,
+}
+
+/// Where `on` mounts the volume, with the folder held from the client's check until attach returns.
+pub enum MountPoint {
+    Folder(HeldFolder),
+    Drive(char),
+}
+
+impl MountPoint {
+    /// The service, while impersonating the client: a folder access path is checked and held.
+    pub fn as_client(entry: &VaultEntry) -> Result<Self, Error> {
+        match entry.drive {
+            Some(letter) => Ok(Self::Drive(letter)),
+            None => check_mount_folder(&entry.mount).map(Self::Folder),
+        }
+    }
+
+    pub fn access_path(&self) -> AccessPath<'_> {
+        match self {
+            Self::Folder(held) => AccessPath::Folder(&held.path),
+            Self::Drive(letter) => AccessPath::Drive(*letter),
+        }
+    }
+}
+
+const FILE_SHARE_READ: u32 = 0x0000_0001;
+const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+
+/// The service, run while impersonating the client: `folder` must be an existing empty directory the client
+/// can write, and not a junction or symlink, so SYSTEM never mounts where the client could not. Never creates
+/// anything on the client's say-so.
+pub fn check_mount_folder(folder: &Path) -> Result<HeldFolder, Error> {
+    // Opening the folder itself for write checks its ACL against the client; opening the reparse point rather
+    // than its target means a link is seen as a link, not followed. No delete sharing: the path cannot change
+    // under the handle.
+    let opened = OpenOptions::new()
+        .write(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(folder)
+        .map_err(|e| folder_error(folder, &e, e.kind()))?;
+    let meta = opened.metadata()?;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(folder_error(
+            folder,
+            &"is a junction or symbolic link",
+            io::ErrorKind::InvalidInput,
+        )
+        .into());
+    }
+    if !meta.is_dir() {
+        let error = folder_error(folder, &"is not a folder", io::ErrorKind::InvalidInput);
+        return Err(Error::new(ErrorKind::Conflict, error.to_string()));
+    }
+    ensure_empty(folder)?;
+    Ok(HeldFolder {
+        path: folder.to_owned(),
+        _handle: opened,
+    })
+}
+
+/// The disk appears a moment after the session connects: up to 10 s.
+const DISK_WAIT_TRIES: u32 = 40;
+const DISK_WAIT_STEP: Duration = Duration::from_millis(250);
+
+fn is_drive_root(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() == 3 && bytes[0].is_ascii_alphabetic() && &bytes[1..] == b":\\"
+}
+
+/// Drive letters Windows automounted on the partition, other than `want`.
+fn stray_drive_letters<'a>(paths: &'a [String], want: &str) -> Vec<&'a str> {
+    paths
+        .iter()
+        .map(String::as_str)
+        .filter(|path| is_drive_root(path) && !path.eq_ignore_ascii_case(want))
+        .collect()
+}
+
+fn is_volume_guid_path(path: &str) -> bool {
+    path.starts_with(r"\\?\Volume")
+}
+
+/// Every access path but the volume GUID path, which Windows keeps for itself.
+fn removable_paths(paths: &[String]) -> Vec<&str> {
+    paths
+        .iter()
+        .map(String::as_str)
+        .filter(|path| !is_volume_guid_path(path))
+        .collect()
+}
+
+/// `\\?\Volume{...}\`: only SYSTEM's code chose it, unlike a folder access path under a user's control.
+fn volume_guid_path(paths: &[String]) -> Option<&str> {
+    paths
+        .iter()
+        .map(String::as_str)
+        .find(|path| is_volume_guid_path(path))
+}
+
+fn refuse_drive_in_use(letter: char) -> io::Result<()> {
+    let root = format!("{letter}:\\");
+    if Path::new(&root).exists() {
+        return Err(io::Error::other(format!("drive {root} is already in use")));
+    }
+    Ok(())
+}
+
+fn wait_for_disk(storage: &Storage, iqn: &str) -> io::Result<Disk> {
+    for _ in 0..DISK_WAIT_TRIES {
+        if let Some(session) = storage.session(iqn)?
+            && let Some(disk) = storage.disk_of(&session)?
+        {
+            return Ok(disk);
+        }
+        thread::sleep(DISK_WAIT_STEP);
+    }
+    Err(io::Error::other(format!("no disk appeared for {iqn}")))
+}
+
+fn ifs_partition(storage: &Storage, disk: &Disk) -> io::Result<Partition> {
+    storage
+        .ifs_partition(disk)?
+        .ok_or_else(|| io::Error::other(format!("disk {} has no NTFS partition", disk.number)))
+}
+
+/// MBR and one NTFS partition labelled `label` over the whole disk.
+fn format_disk(storage: &Storage, disk: &Disk, label: &str) -> io::Result<()> {
+    storage.initialize_mbr(disk)?;
+    storage.create_full_partition(disk)?;
+    let partition = ifs_partition(storage, disk)?;
+    let volume = storage.volume_of(&partition)?.ok_or_else(|| {
+        io::Error::other(format!("disk {}: new partition has no volume", disk.number))
+    })?;
+    storage.format_ntfs(&volume, label)
+}
+
+/// Connects the initiator to `iqn` with `chap`, formats the disk NTFS on first use, restricts the volume root
+/// to `owner` (a validated SID), SYSTEM and Administrators, and mounts it at `mount_point`. Returns the volume
+/// GUID path.
+pub fn attach(
+    iqn: &str,
+    port: u16,
+    chap: &Chap,
+    label: &str,
+    mount_point: &MountPoint,
+    owner: &str,
+) -> io::Result<PathBuf> {
+    let access = mount_point.access_path();
+    storage::start_iscsi_service()?;
+    let storage = Storage::connect()?;
+    let _automount = crate::automount::AutomountGuard::disable()?;
+    // Each vault on has its own portal port; only this vault's portal is touched.
+    match storage.portal(port)? {
+        Some(portal) => storage.refresh_portal(&portal, port)?,
+        None => storage.add_portal(port)?,
+    }
+    if storage.session(iqn)?.is_none() {
+        storage.connect_target(iqn, port, chap)?;
+    }
+    let disk = wait_for_disk(&storage, iqn)?;
+    if disk.is_offline {
+        storage.online(&disk)?;
+    }
+    if disk.is_read_only {
+        storage.make_writable(&disk)?;
+    }
+    if disk.partition_style == PARTITION_STYLE_RAW {
+        format_disk(&storage, &disk, label)?;
+    }
+    let partition = ifs_partition(&storage, &disk)?;
+    let want = access.display();
+    let paths = partition.access_paths();
+    // Windows may automount a drive letter; keep only the access path that was asked for.
+    for stray in stray_drive_letters(paths, &want) {
+        storage.remove_access_path(&partition, stray)?;
+    }
+    let volume = volume_guid_path(paths).ok_or_else(|| {
+        io::Error::other(format!(
+            "disk {}: the partition has no volume path",
+            disk.number
+        ))
+    })?;
+    // Before the folder or drive path exists: a fresh format lets every local user read the volume, and the
+    // volume GUID path is already reachable by all of them, so the first `on` still has a short window.
+    volume_acl::restrict(Path::new(volume), owner)?;
+    if !paths.iter().any(|path| path.eq_ignore_ascii_case(&want)) {
+        if let AccessPath::Drive(letter) = access {
+            refuse_drive_in_use(letter)?;
+        }
+        storage.add_access_path(&partition, &want)?;
+    }
+    Ok(PathBuf::from(volume))
+}
+
+/// Removes every access path, takes the disk offline and disconnects, then removes the portal on `port`.
+/// Skips what is not there. `None` (a vault this service is not serving) leaves every portal alone, since
+/// the port it had is not known.
+pub fn detach(iqn: &str, port: Option<u16>) -> io::Result<()> {
+    let storage = Storage::connect()?;
+    if let Some(session) = storage.session(iqn)? {
+        if let Some(disk) = storage.disk_of(&session)? {
+            if let Some(partition) = storage.ifs_partition(&disk)? {
+                for path in removable_paths(partition.access_paths()) {
+                    storage.remove_access_path(&partition, path)?;
+                }
+            }
+            // Offline flushes and dismounts the volume before the target goes away.
+            if !disk.is_offline {
+                storage.offline(&disk)?;
+            }
+        }
+        storage.disconnect(iqn, &session)?;
+    }
+    // Only once this vault's session is gone, and only its own port: other vaults keep their portals.
+    if let Some(port) = port
+        && let Some(portal) = storage.portal(port)?
+    {
+        storage.remove_portal(&portal, port)?;
+    }
+    Ok(())
+}
+
+/// Free bytes on the vault's volume, or `None` if it is not connected.
+pub fn free_bytes(iqn: &str) -> io::Result<Option<u64>> {
+    let storage = Storage::connect()?;
+    let Some(session) = storage.session(iqn)? else {
+        return Ok(None);
+    };
+    let Some(disk) = storage.disk_of(&session)? else {
+        return Ok(None);
+    };
+    let Some(partition) = storage.ifs_partition(&disk)? else {
+        return Ok(None);
+    };
+    Ok(storage
+        .volume_of(&partition)?
+        .map(|volume| volume.size_remaining))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    /// A fresh folder under the temp dir, removed on drop.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("rsvault-test-{}-{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn refusal(folder: &Path) -> String {
+        check_mount_folder(folder).unwrap_err().to_string()
+    }
+
+    /// `parent\held` under a fresh temp dir, checked and held.
+    fn held_folder(name: &str) -> (TempDir, PathBuf, HeldFolder) {
+        let dir = TempDir::new(name);
+        let parent = dir.0.join("parent");
+        let folder = parent.join("held");
+        fs::create_dir_all(&folder).unwrap();
+        let held = check_mount_folder(&folder).unwrap();
+        (dir, folder, held)
+    }
+
+    #[test]
+    fn held_folder_cannot_be_renamed_until_dropped() {
+        let (_dir, folder, held) = held_folder("hold-rename");
+        let moved = folder.with_file_name("moved");
+        fs::rename(&folder, &moved).unwrap_err();
+        drop(held);
+        fs::rename(&folder, &moved).unwrap();
+    }
+
+    #[test]
+    fn held_folder_parent_cannot_be_renamed_until_dropped() {
+        let (dir, folder, held) = held_folder("hold-parent");
+        let parent = folder.parent().unwrap().to_owned();
+        let moved = dir.0.join("moved");
+        fs::rename(&parent, &moved).unwrap_err();
+        drop(held);
+        fs::rename(&parent, &moved).unwrap();
+    }
+
+    #[test]
+    fn held_folder_cannot_be_removed_until_dropped() {
+        let (_dir, folder, held) = held_folder("hold-remove");
+        fs::remove_dir(&folder).unwrap_err();
+        assert!(folder.is_dir());
+        drop(held);
+        fs::remove_dir(&folder).unwrap();
+    }
+
+    #[test]
+    fn accepts_an_empty_folder() {
+        let dir = TempDir::new("mount-empty");
+        check_mount_folder(&dir.0).unwrap();
+    }
+
+    #[test]
+    fn rejects_a_folder_that_is_not_empty() {
+        let dir = TempDir::new("mount-full");
+        fs::write(dir.0.join("x"), b"x").unwrap();
+        assert!(refusal(&dir.0).contains("is not empty"));
+    }
+
+    #[test]
+    fn rejects_a_missing_folder_without_creating_it() {
+        let dir = TempDir::new("mount-missing");
+        let missing = dir.0.join("missing");
+        check_mount_folder(&missing).unwrap_err();
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn rejects_a_file() {
+        let dir = TempDir::new("mount-file");
+        let file = dir.0.join("file");
+        fs::write(&file, b"").unwrap();
+        assert!(refusal(&file).contains("is not a folder"));
+    }
+
+    #[test]
+    fn rejects_a_junction_to_an_empty_folder() {
+        let dir = TempDir::new("mount-junction");
+        let target = dir.0.join("target");
+        let link = dir.0.join("link");
+        fs::create_dir(&target).unwrap();
+        // mklink /J needs no privilege, unlike a directory symlink; both are reparse points.
+        let made = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "mklink /J failed: {made:?}");
+        assert!(refusal(&link).contains("junction or symbolic link"));
+    }
+
+    fn owned(paths: &[&str]) -> Vec<String> {
+        paths.iter().map(|path| (*path).to_owned()).collect()
+    }
+
+    #[test]
+    fn attach_drops_automounted_letters_but_keeps_the_one_asked_for() {
+        let paths = owned(&[r"\\?\Volume{1}\", r"E:\", r"r:\", r"C:\vaults\a\"]);
+        assert_eq!(stray_drive_letters(&paths, r"R:\"), [r"E:\"]);
+        assert_eq!(
+            stray_drive_letters(&paths, r"C:\vaults\a\"),
+            [r"E:\", r"r:\"]
+        );
+    }
+
+    #[test]
+    fn detach_removes_everything_but_the_volume_guid_path() {
+        let paths = owned(&[r"\\?\Volume{1}\", r"E:\", r"C:\vaults\a\"]);
+        assert_eq!(removable_paths(&paths), [r"E:\", r"C:\vaults\a\"]);
+        assert_eq!(volume_guid_path(&paths), Some(r"\\?\Volume{1}\"));
+        assert_eq!(volume_guid_path(&paths[1..]), None);
+    }
+
+    #[test]
+    fn refuses_a_drive_letter_in_use() {
+        let e = refuse_drive_in_use('C').unwrap_err();
+        assert_eq!(e.to_string(), r"drive C:\ is already in use");
+    }
+}

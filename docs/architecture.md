@@ -1,0 +1,280 @@
+# How rsvault works
+
+rsvault keeps private files in one encrypted file on Windows. While the vault is on, the file shows up as an ordinary
+folder or drive that any program can use. While it is off, there is only the file. This article covers why the folder
+comes from a loopback iSCSI disk, how the keys are derived, where the trust boundaries sit, what `on` and `off` do,
+and what an attacker-style review found in our own code.
+
+It describes rsvault v0.1.0, a beta that no outside human has reviewed. [SECURITY.md](../SECURITY.md) has the short
+version of what it protects against and what it does not.
+
+## The problem
+
+One program, with nothing else to install, should create a password-locked vault file, turn it on so the contents
+appear as a normal folder that any program can use, and turn it off so nothing readable is left: no decrypted copy on
+disk, no folder, no key in memory. The crypto should use the same well-known building blocks as disk encryption
+tools. We did not want to write a filesystem or make users install a third-party kernel driver.
+
+![A vault is one file: off it is opaque bytes, on it is a normal folder backed by the same file.](architecture/01-off-and-on.svg)
+
+*Off, the vault is a single opaque file; on, the same file is presented as a normal folder.*
+
+## Showing a file as a folder on Windows
+
+Encrypting a file is the easy part. Presenting it as a live folder is where the choices are:
+
+1. **Decrypt to a folder, re-encrypt on close.** Plaintext lands on the SSD, and deleting it does not erase it.
+2. **A user-mode filesystem** (WinFsp-style). rsvault would implement a whole filesystem, and the driver must be
+   installed.
+3. **A virtual-disk driver** (ImDisk-style). Windows runs its own NTFS on the disk, but the driver is a third-party
+   kernel component.
+4. **Loopback iSCSI.** Windows ships an iSCSI initiator. rsvault runs a small iSCSI target on 127.0.0.1 that serves
+   decrypted sectors; the initiator attaches it as a local disk and Windows' own NTFS mounts it. No third-party
+   driver, no own filesystem, plaintext only in memory and in the mounted volume.
+
+Option 4 was the riskiest bet, so it was tested first, with a plain file and no crypto: attach, format NTFS, write,
+reconnect, read back with matching hashes.
+
+![Four ways to show a vault file as a folder on Windows and why loopback iSCSI was chosen.](architecture/02-mount-options.svg)
+
+*Only loopback iSCSI gives a native NTFS folder with no plaintext on disk and no third-party driver.*
+
+The available iSCSI crates were young and tested only against Linux initiators, so the target in `src/iscsi/` is our
+own and std-only: one connection per session, error recovery level 0, `InitialR2T=Yes`, no digests, one LUN of
+512-byte blocks.
+
+## Components and trust boundaries
+
+Mounting a disk needs administrator rights, and `on` should not prompt for UAC. So the work is split:
+
+- **`rsvault.exe` as a CLI**, running as the user. It reads the user's vault list, asks for the password and talks to
+  the service.
+- **The rsvault service**, the same executable run by the Service Control Manager as LocalSystem. It unlocks vaults,
+  runs one iSCSI target per vault that is on, drives the initiator through WMI, formats and mounts the volume, and
+  holds the keys.
+- **The named pipe `\\.\pipe\rsvault`** between them, one JSON line per request and one per reply.
+- **Windows itself**: the Microsoft iSCSI initiator, the disk stack and NTFS.
+
+![Components of rsvault and the trust boundaries between the user, the SYSTEM service, the loopback link and NTFS.](architecture/03-components.svg)
+
+*The CLI runs as the user, the service as SYSTEM; the pipe, the loopback port and the vault file are the boundaries
+an attacker can reach.*
+
+Three boundaries matter. **The pipe**: any local process can try to talk to it, or create a pipe of that name first
+to collect passwords. **The loopback port**: 127.0.0.1 keeps the network out, but every local process can connect to
+it; this is where the worst red-team finding lived. **The vault file**: reading it gives ciphertext, writing it can
+damage it.
+
+The service never opens a path because the client named it. For `on` it impersonates the client, opens the vault file
+and checks the mount folder with the client's own rights, then serves the open handle, not the path. The mount folder
+is opened without following junctions and held without delete sharing until the mount is done.
+
+## The vault file
+
+A vault is one preallocated file in three parts. The full layout is in [format.md](format.md).
+
+![Byte layout of a vault file: a 1 MiB header, the encrypted data area, and a 1 MiB backup header.](architecture/04-vault-file.svg)
+
+*The header owns the first 1 MiB, data starts at 1 MiB, and the last 1 MiB holds a byte-identical backup header.*
+
+- **Header.** 177 bytes are used: the magic `RSVAULT2`, format version 2, three one-byte tags (unlock factor, guest
+  filesystem, mount adapter), the Argon2id costs, a 32-byte salt, a 24-byte nonce, the data offset and size, and the
+  80-byte wrapped master key (64 bytes of ciphertext, 16-byte tag).
+- **Data area.** Sector `n` lives at file offset `1048576 + n * 512`.
+- **Backup header.** The same 177 bytes. If the primary is damaged, unlock uses the backup and warns; it never
+  rewrites the primary.
+
+The factor byte is reserved for a keyfile or FIDO2 factor; today only 0, password only, is accepted. The filesystem
+and adapter tags let a future macOS build refuse a Windows vault cleanly. `create` fills the data area with
+encrypted zeros, so used and unused sectors look alike (`--quick` skips this), and writes both headers last, so an
+interrupted fill never leaves a file that unlocks.
+
+## Keys
+
+![From the password through Argon2id and XChaCha20-Poly1305 to the AES-256-XTS sector keys.](architecture/05-key-chain.svg)
+
+*The password only unwraps a random master key; the master key is split into the two AES-256-XTS keys.*
+
+1. **Password to wrapping key.** Argon2id (RFC 9106, version 0x13) turns the password and the per-vault salt into a
+   32-byte key. New vaults use 256 MiB of memory, 3 passes and 4 lanes. Unlock took a median of 340 ms on our test
+   machine.
+2. **Wrapping key to master key.** The 64-byte master key comes from the OS random generator once, when the vault is
+   created. XChaCha20-Poly1305 wraps it. The associated data is every header byte before the wrapped key (bytes 0 to
+   97), so changing any header field, or the wrapped key, makes the tag fail.
+3. **Master key to sector keys.** Bytes 0 to 32 are the AES-256 data key and bytes 32 to 64 the tweak key for
+   AES-256-XTS (IEEE 1619). The tweak is the data sector number. The implementation is checked against IEEE 1619
+   test vector 10.
+
+A wrong password and a tampered header give one error, because both mean the tag did not verify. Checks that need no
+password (magic, version, tags) run first with their own errors. The Argon2id costs are read before the header can be
+authenticated, so unlock first bounds them: memory at most 4 GiB, passes and lanes at most 64.
+
+The master key and the expanded AES schedules sit in page-aligned slots locked into RAM, so they are not paged out.
+On drop they are zeroised in place, then unlocked. If locking fails, unlock fails.
+
+XTS gives confidentiality, not integrity: someone who can write the vault file can corrupt or roll back a sector
+undetected. Disk encryption tools make the same trade-off. Only the header is authenticated.
+
+## One read, end to end
+
+![A file read travelling from Explorer through NTFS and the iSCSI initiator to the service, where it is decrypted.](architecture/06-sector-read.svg)
+
+*NTFS asks for sectors; the service reads ciphertext from the vault file and decrypts it with the sector number as
+the tweak.*
+
+1. NTFS turns Explorer's file read into block reads on the vault's disk.
+2. The Microsoft initiator sends a SCSI `READ(10)` or `READ(16)` to 127.0.0.1 on the vault's port (3260 to 3269).
+3. A connection thread in the service range-checks it and asks the vault device for the blocks.
+4. The device maps LBA `n` to file offset `1048576 + n * 512`, reads the ciphertext through the open handle and
+   decrypts it with AES-256-XTS, tweak `n`.
+5. The plaintext returns as Data-In PDUs, each within the initiator's `MaxRecvDataSegmentLength`.
+
+Writes run the same path in reverse, encrypting a copy of the sectors before they reach the file.
+
+## Turning a vault on
+
+![Sequence of rsvault on from the CLI through the service, the iSCSI target, the initiator and NTFS.](architecture/07-turn-on.svg)
+
+*`on` checks the caller, unlocks the vault, serves it with a fresh CHAP secret, then mounts and locks down the
+volume.*
+
+1. The CLI creates the empty mount folder as the user and asks for the password.
+2. It sends nothing unless the pipe's server process is the rsvault service, so a squatter gets no password.
+3. The service impersonates the client and opens a marker file only the `rsvault Users` group can read: the
+   membership test.
+4. Still as the client, it opens the vault file and checks and holds the mount folder, and records the client's SID.
+5. It binds the first free port from 3260 to 3269 before running Argon2id, so a busy port fails cheaply, then
+   unlocks the vault, draws a fresh CHAP secret and starts the target.
+6. Over WMI it starts the iSCSI service, turns off volume auto-mount for the duration, adds the portal and connects
+   with one-way CHAP, not persistent, so Windows does not store the secret.
+7. It waits up to 10 seconds for the disk; on the first `on` it creates an MBR, one partition and NTFS.
+8. It sets the volume root's access list to owner, SYSTEM and Administrators, reads it back, and only then adds the
+   folder or drive letter.
+9. The CLI opens the folder in Explorer.
+
+If a mount step fails, the service detaches and stops the server, dropping the keys, before it replies.
+
+## Turning a vault off
+
+![Sequence of rsvault off, including the failure path where the keys are dropped even though detach failed.](architecture/08-turn-off.svg)
+
+*`off` unmounts first and then stops the server; if unmounting fails, the keys are still dropped.*
+
+1. The service checks membership, then ownership: as the caller, it opens the vault's volume root, which only the
+   owner and administrators can. Anyone else gets "<name> is not on" and nothing is detached.
+2. It removes the folder or drive letter, takes the disk offline (flushing and dismounting NTFS), disconnects the
+   session and removes the portal.
+3. It stops the server: flushes the file, drops the device, which zeroises the keys, and closes the port.
+4. The CLI closes Explorer on the folder and removes the empty mount folder.
+
+Unmounting first means Windows never loses a disk it still has mounted. But a failed unmount must not keep the keys
+alive, as an early version did, so the server stop runs regardless and the error says the folder may still be
+attached. Stopping the service does the same for every vault that is on.
+
+## Who can reach what
+
+Access control is layered; most layers were added after a review showed the earlier ones were not enough.
+
+![The five access layers: group pipe ACL, marker file, per-owner check, CHAP on the loopback link, and the volume ACL.](architecture/09-access-layers.svg)
+
+*Five checks stand between a local account and another user's plaintext.*
+
+1. **Pipe access list.** SYSTEM full control, the `rsvault Users` group read and write, nobody else. The MSI creates
+   the group and adds the installing user.
+2. **Marker file.** A group-only file the service opens as the client: the kernel rechecks membership.
+3. **Per-owner check.** `off` and `status` act only on vaults whose volume root the caller can open.
+4. **CHAP on the loopback link.** A normal session cannot leave the security stage before CHAP succeeds. Discovery
+   sessions need none, but cannot run SCSI commands.
+5. **Volume access list.** The root grants the owner, SYSTEM and Administrators full control, inherited by every
+   file, and nothing else.
+
+### Why MD5 is in the code
+
+CHAP is the authentication the Microsoft initiator offers for iSCSI, and the algorithm both sides support is MD5
+(`CHAP_A=5`). With no MD5 in the dependency tree, `src/iscsi/chap.rs` has a hand-written one (RFC 1321), checked
+against the RFC's test vectors.
+
+For each `on` the service draws a 16-character secret from a 64-symbol alphabet (96 bits) and gives it only to its
+own initiator connection. The target sends a random identifier and a 16-byte challenge; the initiator answers with
+MD5(identifier, secret, challenge), compared in constant time. Any wrong or out-of-order step ends the login. MD5's
+collision weakness does not apply: an attacker would need the response for a fresh challenge under an unknown secret.
+
+CHAP protects the loopback login only. Vault encryption and password hashing are AES-256-XTS, XChaCha20-Poly1305 and
+Argon2id. It is one-way, which is acceptable because the service holds the port while the vault is on.
+
+## What the red team found
+
+Before going public we ran an attacker-style review of our own code with three local attackers: an account outside
+the group, a group member, and someone who can write a victim's vault file. Each finding got a test or elevated
+script, a fix or a written acceptance, and a re-check. The record is in [redteam.md](redteam.md).
+
+![RT-01 before and after: an outsider reads a vault over loopback iSCSI, then is refused at the CHAP login.](architecture/10-red-team.svg)
+
+*Before the fix any local account could log in to the target and read plaintext; after it, the login fails without
+the per-`on` secret.*
+
+The defects that mattered:
+
+- **RT-01, critical: the data plane had no authentication.** The target accepted `AuthMethod=None`. Any local
+  process could connect to 127.0.0.1:3260-3269, log in with any initiator name, and issue `READ(10)`: the reply was
+  the decrypted volume. An elevated run confirmed that an account outside the group read another user's vault. The
+  fix is the CHAP layer above. A hidden debug command that served any file without encryption or authentication was
+  removed with it.
+- **RT-08, critical: the volume was readable by every local user.** The service formatted the volume as SYSTEM and
+  never touched its root access list. A fresh NTFS volume lets `Users` read everything, and the volume GUID path is
+  reachable by all local accounts. The fix is the owner-only root access list, set before the folder path exists and
+  checked by reading it back.
+- **RT-07, high: membership was treated as ownership.** The service kept one table of vaults that are on for all
+  users and acted on `off` by name, so any member could turn off another member's vault, possibly mid-write. The
+  fix is the per-owner check.
+- **RT-09, medium, open: the first `on` has a window.** Between formatting and setting the root access list, a
+  local user who is watching for new volumes can create a folder with its own protected access list. It keeps that
+  access afterwards. Closing it needs a design change; it is documented.
+- **RT-04, medium, open: the KDF cost is read before the header is authenticated.** A header edited to the maximum
+  costs makes the next unlock use up to 4 GiB and a lot of CPU, while other requests wait.
+- **Lower items** (a squattable fixed port range, helpers started by bare name, an owner SID taken from a process id,
+  a pipe members can make busy, an unbounded log) are listed as known limitations.
+
+## Lessons
+
+- **Loopback is not a security boundary between local users.** "Bound to 127.0.0.1" was in our own notes as if it
+  were access control. It keeps the network out; it does nothing about other accounts on the same machine. Every
+  local listener needs its own authentication.
+- **Defaults belong to someone else's threat model.** NTFS's default root permissions are reasonable for a USB stick
+  and wrong for a vault. Anything SYSTEM creates on behalf of a user needs its permissions set explicitly and then
+  read back.
+- **Group membership answers "may use rsvault", not "may touch this vault".** Authorization needs the object's owner
+  in the check. Here the kernel does it: the owner-only access list doubles as the ownership test.
+- **Permission changes do not revoke open handles.** A handle opened during the window before the access list is set
+  keeps its rights. Fixing permissions after the fact is weaker than never exposing the object.
+- **A security test must be able to fail.** In the first elevated run, the RT-01 script looked for NTFS bytes at
+  LBA 0, but the vault disk starts with an MBR, so a successful attack was reported as SAFE. Another case matched
+  `READ ` inside `DENIED-READ `. Running every case against the unfixed build too, where it must say VULNERABLE, is
+  what gives a SAFE result its meaning.
+- **Order matters.** Bind the port before Argon2id, write the headers after the fill, drop the keys even when the
+  unmount fails. Each came from a review finding and costs a few lines.
+
+## Performance
+
+Numbers from one machine (Intel Core Ultra 7 265F, 32 GiB RAM, Windows 11), measured before CHAP and the volume
+access list were added. CHAP runs once per login and the access list is set at `on`, so neither is on the per-sector
+path, but the numbers have not been measured again. Details and method are in [bench.md](bench.md).
+
+| 4 GiB sequential copy | Plain (MiB/s) | Encrypted (MiB/s) | Encrypted / plain |
+|---|---|---|---|
+| Write | 1719.6 | 218.2 | 13% |
+| Read | 462.9 | 304.3 | 66% |
+
+Unlock with the default Argon2id costs took a median of 340 ms. The target serves one command at a time per
+connection; that is the obvious place to look if throughput needs to go up.
+
+## Limits
+
+rsvault does not protect against an administrator, SYSTEM, or malware running as the user while a vault is on. It
+does not detect tampering with the data area. It does not hide that a file is a vault: the header starts with a
+fixed magic, and the file size is the vault size. Anything Windows records outside the vault (recent files,
+thumbnails, the search index, hibernation) can leak names and content. [SECURITY.md](../SECURITY.md) lists these and
+every known limitation.
+
+The source is at https://github.com/ngtongsheng/rsvault. Security reports go through the repository's private
+vulnerability reporting, as described in SECURITY.md.
