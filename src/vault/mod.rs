@@ -276,6 +276,11 @@ pub fn unlock(mut file: File, password: &[u8]) -> Result<EncryptedDevice, VaultE
     })
 }
 
+/// Usable bytes of a vault file of `file_len` bytes; `None` when it is too short to be one.
+pub fn usable_bytes(file_len: u64) -> Option<u64> {
+    file_len.checked_sub(DATA_OFFSET + BACKUP_LEN)
+}
+
 /// Plaintext view of an unlocked vault's data area. LBA 0 is the first data sector.
 pub struct EncryptedDevice {
     inner: FileDevice,

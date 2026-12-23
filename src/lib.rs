@@ -5,6 +5,7 @@ mod automount;
 pub mod block;
 mod error;
 mod explorer;
+mod hidden_process;
 mod ipc;
 pub mod iscsi;
 mod mount;

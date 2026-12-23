@@ -12,7 +12,6 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -22,6 +21,7 @@ use interprocess::os::windows::named_pipe::{
 };
 use windows_services::{Command as ServiceCommand, Service};
 
+use crate::hidden_process;
 use crate::ipc::{self, OnVault, Request, Response};
 use crate::mount::{self, MountPoint};
 use crate::registry::Registry;
@@ -39,7 +39,7 @@ const ERROR_SERVICE_DOES_NOT_EXIST: i32 = 1060;
 const ACCEPT_RETRY: Duration = Duration::from_secs(1);
 
 fn sc(args: &[&str]) -> io::Result<(i32, String)> {
-    let out = Command::new("sc.exe").args(args).output()?;
+    let out = hidden_process::command("sc.exe").args(args).output()?;
     let code = out.status.code().unwrap_or(-1);
     Ok((code, String::from_utf8_lossy(&out.stdout).into_owned()))
 }

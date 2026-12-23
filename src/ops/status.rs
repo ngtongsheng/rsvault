@@ -1,11 +1,13 @@
 //! Every registered vault and what the service says about it.
 
+use std::fs;
 use std::path::PathBuf;
 
 use super::on_vaults;
 use crate::Error;
 use crate::mount::AccessPath;
 use crate::registry::Registry;
+use crate::vault;
 
 #[derive(Debug)]
 pub enum State {
@@ -22,6 +24,10 @@ pub struct VaultStatus {
     pub name: String,
     pub file: PathBuf,
     pub file_missing: bool,
+    /// Usable bytes; `None` when the file is missing, unreadable or too short to be a vault.
+    pub size_bytes: Option<u64>,
+    /// The drive letter the vault appears as; `None` when it appears as a folder.
+    pub drive: Option<char>,
     /// Where the vault appears when on: its folder or drive letter, ending in a backslash.
     pub access_path: String,
     pub state: State,
@@ -49,6 +55,10 @@ pub fn status() -> Result<Vec<VaultStatus>, Error> {
             };
             VaultStatus {
                 file_missing: !entry.file.exists(),
+                size_bytes: fs::metadata(&entry.file)
+                    .ok()
+                    .and_then(|file| vault::usable_bytes(file.len())),
+                drive: entry.drive,
                 access_path: AccessPath::of(&entry).display(),
                 name: entry.name,
                 file: entry.file,

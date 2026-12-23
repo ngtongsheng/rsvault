@@ -4,6 +4,8 @@ use std::io;
 use std::path::Path;
 use std::process::Command;
 
+use crate::hidden_process;
+
 pub fn open(path: &Path) -> io::Result<()> {
     Command::new("explorer.exe").arg(path).spawn().map(|_| ())
 }
@@ -12,7 +14,7 @@ const CLOSE_SCRIPT: &str = r#"$p=[IO.Path]::GetFullPath($env:RSVAULT_CLOSE_PATH)
 
 /// Asks Explorer's shell to close windows showing `path`. Failures are ignored: closing is a convenience.
 pub fn close(path: &Path) {
-    let _ = Command::new("powershell.exe")
+    let _ = hidden_process::command("powershell.exe")
         .args([
             "-NoProfile",
             "-NonInteractive",
