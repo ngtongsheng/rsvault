@@ -40,7 +40,12 @@ projects  unknown (the rsvault service is not running; install rsvault with the 
 
 Windows 11, x64. Tested on Windows 11 only. Locking and unlocking use the Microsoft iSCSI Initiator service that ships with Windows.
 
-- **MSI (recommended).** Download `rsvault-<version>-x86_64.msi` from the [Releases page](https://github.com/ngtongsheng/rsvault/releases) once a release is published. It installs per machine (it asks for administrator approval), puts `rsvault.exe` in `C:\Program Files\rsvault`, and installs the service that does the mounting. It also creates the local group `rsvault Users` and adds you to it. **Sign out of Windows and back in once** before `rsvault on` works, because group membership only reaches your session at sign-in. To let another local account use rsvault, an administrator adds it to `rsvault Users` (`net localgroup "rsvault Users" <account> /add`), and that account signs out and in. The installer does not change `PATH`: run `"C:\Program Files\rsvault\rsvault.exe"` or add that folder to `PATH`.
+- **MSI (recommended).** Download `rsvault-<version>-x86_64.msi` from the [Releases page](https://github.com/ngtongsheng/rsvault/releases) once a release is published. It installs per machine (it asks for administrator approval), puts `rsvault.exe` in `C:\Program Files\rsvault`, and installs the service that does the mounting. From v0.1.3 it also adds that folder to the system `PATH`, creates the local group `rsvault Users`, adds you to it and grants your account directly, so there is no sign-out: open a new terminal and run `rsvault`.
+  - **Other local accounts** still need the group: an administrator adds each one (`net localgroup "rsvault Users" <account> /add`), and that account signs out and in.
+  - **Revoking the installing account:** removing it from `rsvault Users` does not revoke its direct grant. Uninstall or reinstall rsvault.
+  - **Repair** drops the direct grant. Access then comes from group membership, which reaches your session at your next sign-in.
+  - **Installed as SYSTEM** (for example by a deployment tool): only the group is granted.
+  - **Upgrading from 0.1.2 or older** recreates the group. Add any members you added by hand again.
 - **Zip.** `rsvault-<version>-x86_64.zip` holds a portable `rsvault.exe` without the service. `create` and `status` work, but `on` and `off` need the service from the MSI.
 - **winget.** The manifest for `ngtongsheng.rsvault` is in [packaging/winget](packaging/winget). Once the package is accepted into winget, `winget install ngtongsheng.rsvault` installs the same MSI. If winget does not find it, use the MSI above.
 - **From source.** See [Build from source](#build-from-source).

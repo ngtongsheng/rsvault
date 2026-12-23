@@ -4,6 +4,10 @@ Runs the built rsvault MSI end to end from normal PowerShell: install, service/g
 create/on/status/off/delete in an isolated temp environment, second local account denied before `rsvault Users`
 membership and allowed after, then uninstall.
 
+Since v0.1.3 the installing user is also granted directly and can run `rsvault` without signing out. This script still
+checks the group path, so it keeps the sign-in between its two phases; `scripts\sandbox-install-test.ps1` is the test
+of the no-sign-out path.
+
 ## Before you start
 
 - Use a normal PowerShell window, **not** "Run as administrator".
@@ -12,7 +16,7 @@ membership and allowed after, then uninstall.
   the real registry.
 - Build the MSI if needed: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-msi.ps1` (expects
   `target\wix\rsvault-0.1.2-x86_64.msi`).
-- **Service from an earlier development build:** if `sc.exe qc rsvault` shows `--user-sid` or `--app-dir`, remove the old
+- **Service from an earlier development build:** if `sc.exe qc rsvault` shows `--app-dir`, remove the old
   service first from normal PowerShell and accept its UAC prompt:
 
   ```powershell
@@ -85,7 +89,7 @@ $r = New-Object IO.StreamReader($pipe)
 $r.ReadLine()
 ```
 
-Before the group add, expect access denied (or a reply saying only members of rsvault Users may use rsvault). After the
+Before the group add, expect access denied (or a reply saying only members of rsvault Users and the user who installed rsvault may use it). After the
 group add, sign out and back in as the second account (a fresh logon token is needed) and expect `{"status":[]}`. Answer
 the script's `y`/`n` prompts. Dummy account only.
 

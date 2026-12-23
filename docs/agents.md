@@ -20,7 +20,8 @@ All commands accept the global `--json` flag before or after the subcommand.
 rsvault has no self-install commands. On Windows the service, the local group `rsvault Users` and the marker file
 ACL come from the per-machine MSI installer. Installing or uninstalling the MSI is an owner action (it needs UAC);
 agents do not run it. The release zip is a portable `rsvault.exe` without the service: `create` and `status` work,
-`on`, `off` and `delete` need the service installed by the MSI. Only members of `rsvault Users` can use the service.
+`on`, `off` and `delete` need the service installed by the MSI. Only members of `rsvault Users`
+and, from v0.1.3, the account that installed the MSI can use the service.
 
 ## Non-interactive rules
 

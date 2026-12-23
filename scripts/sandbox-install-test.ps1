@@ -1,4 +1,5 @@
-# Installs an MSI in a throwaway Windows Sandbox and passes only if msiexec exits 0 and the service runs.
+# Installs an MSI in a throwaway Windows Sandbox and passes only if msiexec exits 0, the service runs and, in the
+# same logon session, `rsvault` found on the machine PATH reaches it. A failed mount on `on` is reported, not fatal.
 # The sandbox is a clean Windows, so it catches runtime dependencies that a developer machine hides.
 param(
     [Parameter(Mandatory)][string]$Msi,
@@ -41,10 +42,40 @@ $msiexec = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$env:TE
 $service = Get-Service -Name rsvault -ErrorAction SilentlyContinue
 $state = if ($service) { $service.Status } else { 'missing' }
 Copy-Item "$env:TEMP\install.log" "$share\install.log"
+
+# This process started before the install, as a user's open session would: take only the new machine PATH.
+# Its sign-in token cannot show the new group, so only the direct grant lets it through.
+$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+$vaultDir = "$env:TEMP\rsvault-try"
+New-Item -ItemType Directory -Path $vaultDir | Out-Null
+$env:APPDATA = $vaultDir
+$env:USERPROFILE = $vaultDir
+
+function Invoke-Rsvault([string]$Step, [string[]]$Arguments, [string]$Password) {
+    # Windows PowerShell turns a native command's stderr into a terminating error under 'Stop'.
+    $ErrorActionPreference = 'Continue'
+    if (-not (Get-Command rsvault -CommandType Application -ErrorAction SilentlyContinue)) {
+        return "$($Step)_exit=not_on_path"
+    }
+    $output = if ($Password) { $Password | & rsvault @Arguments 2>&1 } else { & rsvault @Arguments 2>&1 }
+    "$($Step)_exit=$LASTEXITCODE"
+    "$($Step)_output=$(@($output | ForEach-Object { "$_" }) -join ' ')"
+}
+
+$steps = @(
+    Invoke-Rsvault status 'status', '--json'
+    Invoke-Rsvault create 'create', 'try', '--size', '8M', '--quick', '--path', "$vaultDir\try.rsv", '--mount',
+        "$vaultDir\try", '--password-stdin', '--json' 'dummy'
+    # Without a registered vault, status answers from the registry alone; with one it asks the service.
+    Invoke-Rsvault reach 'status', '--json'
+    Invoke-Rsvault on 'on', 'try', '--password-stdin', '--json' 'dummy'
+    Invoke-Rsvault off 'off', 'try', '--json'
+)
 @(
     "msiexec_exit=$($msiexec.ExitCode)"
     "service=$state"
     "vcruntime140=$(Test-Path "$env:SystemRoot\System32\vcruntime140.dll")"
+    $steps
 ) | Set-Content "$share\result.tmp"
 Rename-Item "$share\result.tmp" 'result.txt'
 shutdown.exe /s /t 5
@@ -89,7 +120,16 @@ try {
 }
 
 $result | Write-Host
-if ($result -contains 'msiexec_exit=0' -and $result -contains 'service=Running') {
+$installed = $result -contains 'msiexec_exit=0' -and $result -contains 'service=Running'
+# `status` exits 0 even when the service is out of reach, so the vault must read `off`, not `unknown`.
+$reached = $result -contains 'status_exit=0' -and $result -contains 'create_exit=0' -and
+    [bool]($result -match '^reach_output=.*"state":"off"')
+$mounted = $result -contains 'on_exit=0' -and $result -contains 'off_exit=0'
+# The sandbox may lack what the iSCSI mount needs. Every other `on` failure has another exit code or text.
+$mountUnsupported = $result -contains 'on_exit=1' -and
+    [bool]($result -match '^on_output=.*(MSiSCSI|iSCSI|MSFT_|WMI|no disk appeared)')
+if ($installed -and $reached -and ($mounted -or $mountUnsupported)) {
+    if ($mountUnsupported) { Write-Warning 'the sandbox could not mount the vault; on and off are not proven' }
     Write-Host 'PASS'
     exit 0
 }

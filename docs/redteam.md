@@ -9,6 +9,9 @@ Windows-only Rust CLI + per-machine service. A vault is a password-locked file. 
 as an NTFS folder or drive letter; "off" leaves only the opaque file. A LocalSystem service (installed by the MSI)
 owns the mount. Members of the local group `rsvault Users` drive it; the vault password gates the plaintext.
 
+Since v0.1.3 the account that installed rsvault is also granted directly on the pipe and the `allowed-user` marker.
+Read "member" below to include that account. The elevated run recorded here predates this grant.
+
 ### Assets
 - A1 Vault plaintext (the mounted NTFS contents).
 - A2 The master key / per-sector keys and the user password.
@@ -16,7 +19,7 @@ owns the mount. Members of the local group `rsvault Users` drive it; the vault p
 - A4 SYSTEM code execution (the service runs as LocalSystem).
 
 ### Attackers
-- T1 A local non-admin account **outside** `rsvault Users` (no vault password, no group).
+- T1 A local non-admin account **outside** `rsvault Users` (no vault password, no group, not the installing user).
 - T2 A local non-admin account **inside** `rsvault Users` (may drive the service; no other user's password).
 - T3 Someone with write access to a victim's vault file (e.g. a shared/removable path), still no password.
 - No remote attacker: the product claims loopback only. No admin attacker: the review assumes the attacker cannot elevate.
@@ -29,7 +32,7 @@ owns the mount. Members of the local group `rsvault Users` drive it; the vault p
 - B5 The per-user registry `%APPDATA%\rsvault\vaults.toml` and the client-supplied `app_dir` in the `on` request.
 
 ### What the product claims
-"Password-locked"; off leaves "only an opaque file"; only `rsvault Users` may use the service; the vault "must never
+"Password-locked"; off leaves "only an opaque file"; only `rsvault Users` and the installing user may use the service; the vault "must never
 be reachable off this machine"; the pipe check stops another user squatting the pipe to collect passwords.
 
 ## Findings
@@ -165,7 +168,7 @@ be reachable off this machine"; the pipe check stops another user squatting the 
 - Pipe anti-squat holds: the service creates `\\.\pipe\rsvault` as a protected first instance and fails if squatted
   (`src/service.rs`); the CLI resolves the service pid and refuses to send a password unless the pipe's server
   pid matches (`src/ipc.rs`); if the service is down the CLI errors before connecting.
-- Group check is enforced server-side by opening the group-only marker while impersonating the client, on top of the
+- Group check is enforced server-side by opening the restricted marker (group and installing user) while impersonating the client, on top of the
   pipe DACL (`src/service.rs`).
 - No SYSTEM path-confusion in `on`: the service reads the registry, opens the vault file and checks the mount folder
   all while impersonating the client, so it never touches a path the client could not (`src/service.rs`).
@@ -220,8 +223,8 @@ Verification of every critical and high:
 | RT-07 | attacker + known (global mounted map) | high (was medium) | fix | See verification above. The suggested "impersonated open of the vault file path" is rejected: the service opens the vault with std's default share mode (read, write, delete), so the owner can rename the file and lose their own `off`, anyone can then create a file at the old path, and file read access is not ownership (vaults outside the profile are readable by `Users` by default). |
 | RT-08 | triage | critical | fix | Any local account, member or not, reads an on vault's files through its access path, the drive letter (global namespace) or `\\?\Volume{GUID}`. Claim broken: "only rsvault Users may use the service; the password gates the plaintext". |
 | K-pipe | known (pipe DACL `GRGW` lets members create pipe instances) | medium | debt | Traced `ipc::request`: the CLI checks `server_process_id` before its first write, so a rogue instance gets no password, and with no write it cannot impersonate (members also lack `SeImpersonatePrivilege`). What remains is a member DoS: their instances take connections and the CLI refuses them. Fix later: client opens with `GENERIC_READ \| FILE_WRITE_DATA` and the DACL drops `FILE_APPEND_DATA` for the group. |
-| K-marker | known (client check is an impersonated marker open, not a SID compare) | low | debt | The kernel access check against a group-only DACL is the membership test; it honours deny-only and restricted tokens. Risk is only the marker ACL drifting, which needs an admin (trusted). Keep the debt row. |
-| K-log | known (`service.log` never rotates) | medium | debt | Only members reach the pipe, but each request appends a line in `%ProgramFiles%\rsvault`, so a member can fill the system drive: lasting DoS. The log is readable by `Users` through the install folder ACL and lists vault names and client pids (low leak). Fix later: cap size and roll once. |
+| K-marker | known (client check is an impersonated marker open, not a SID compare) | low | debt | The kernel access check against a group-and-installing-user DACL is the access test; it honours deny-only and restricted tokens. Risk is only the marker ACL drifting, which needs an admin (trusted). Keep the debt row. |
+| K-log | known (`service.log` never rotates) | medium | debt | Only members and the installing user reach the pipe, but each request appends a line in `%ProgramFiles%\rsvault`, so a member can fill the system drive: lasting DoS. The log is readable by `Users` through the install folder ACL and lists vault names and client pids (low leak). Fix later: cap size and roll once. |
 
 ## Re-check
 

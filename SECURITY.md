@@ -42,13 +42,17 @@ A vault is one encrypted file; rsvault mounts it as a folder or drive only while
 - A remote attacker: the data path is loopback only and rsvault opens no other network service.
 
 ## Known limitations
+- From v0.1.3 the account that installs rsvault is granted directly on the service pipe and the `allowed-user`
+  marker, besides the `rsvault Users` group, so it needs no sign-out. Removing that account from the group does not
+  revoke its access: uninstall or reinstall rsvault. A repair drops the direct grant. An install run as SYSTEM grants
+  the group only. Upgrading from 0.1.2 or older recreates the group, so members added by hand must be added again.
 - A local user can occupy the ten loopback ports (3260-3269) rsvault uses and stop others from turning a vault on
   (RT-02). Vault names are also shared across accounts: a name already on blocks the same name for another user.
 - A vault header is not authenticated before the password hashing runs, so a header edited by someone with write
   access to the vault file can make the next unlock use up to 4 GiB of memory and a lot of CPU (RT-04). Only open
   vault files you trust; while it runs, other members' on, off and status requests wait.
-- A group member can make the service pipe busy for others, and the service log (`service.log` in the install
-  folder) has no size limit, so a member can fill the system drive.
+- A group member or the installing account can make the service pipe busy for others, and the service log
+  (`service.log` in the install folder) has no size limit, so either can fill the system drive.
 - v0.1.0 only, update if you have it: a group member can mount their own vault over an empty folder they have no rights to
   (RT-11, RT-13), and any local account can make the service use a lot of memory while a vault is on (RT-12). Later
   versions fix these.

@@ -93,3 +93,15 @@ until the mount finishes, and WMI replaced the PowerShell storage cmdlets (`src/
 ## 2026-12-16 · up to ten vaults on at once
 The first version always used port 3260, so only one vault could be on. Each vault now binds the first free port in
 3260-3269 and sets the INQUIRY serial to the vault name, so up to ten vaults can be on at once.
+
+## 2026-12-23 · installer adds PATH and grants the installing user directly
+So that installing is the whole setup, the MSI adds the install folder to the system `PATH` and names the installing
+user's SID in the pipe DACL and the `allowed-user` ACL, besides adding that user to `rsvault Users`. A sign-in token
+made before the install cannot show the new group, so group-only access needed a sign-out. Cost: removing that user
+from the group no longer revokes access; uninstall or reinstall does. Rejected: keeping the sign-out; admitting every
+signed-in user. Behaviour that follows:
+- Other accounts still need the group and a sign-out.
+- A repair grants the group only, so it drops the direct grant.
+- An install run as SYSTEM has no installing user and grants the group only.
+- Upgrading from 0.1.2 or older recreates the group, because the old uninstall deletes it: members added by hand must
+  be added again. Later upgrades keep the group.

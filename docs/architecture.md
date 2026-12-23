@@ -140,8 +140,8 @@ volume.*
 
 1. The CLI creates the empty mount folder as the user and asks for the password.
 2. It sends nothing unless the pipe's server process is the rsvault service, so a squatter gets no password.
-3. The service impersonates the client and opens a marker file only the `rsvault Users` group can read: the
-   membership test.
+3. The service impersonates the client and opens a marker file that the `rsvault Users` group and the installing
+   user can read: the access test.
 4. Still as the client, it opens the vault file and checks and holds the mount folder, and records the client's SID.
 5. It binds the first free port from 3260 to 3269 before running Argon2id, so a busy port fails cheaply, then
    unlocks the vault, draws a fresh CHAP secret and starts the target.
@@ -179,14 +179,20 @@ Access control is layered; most layers were added after a review showed the earl
 
 *Five checks stand between a local account and another user's plaintext.*
 
-1. **Pipe access list.** SYSTEM full control, the `rsvault Users` group read and write, nobody else. The MSI creates
-   the group and adds the installing user.
-2. **Marker file.** A group-only file the service opens as the client: the kernel rechecks membership.
+1. **Pipe access list.** SYSTEM full control, the `rsvault Users` group and the installing user read and write,
+   nobody else. The MSI creates the group and adds the installing user to it.
+2. **Marker file.** A file the service opens as the client, readable by the group and the installing user (besides
+   SYSTEM and Administrators): the kernel rechecks access.
 3. **Per-owner check.** `off` and `status` act only on vaults whose volume root the caller can open.
 4. **CHAP on the loopback link.** A normal session cannot leave the security stage before CHAP succeeds. Discovery
    sessions need none, but cannot run SCSI commands.
 5. **Volume access list.** The root grants the owner, SYSTEM and Administrators full control, inherited by every
    file, and nothing else.
+
+Since v0.1.3 the MSI also grants the installing user directly in layers 1 and 2, because new group membership only
+reaches a session at the next sign-in; where the diagrams say group members, that user is included. The same
+installer adds the install folder to the system `PATH`, so a new terminal finds `rsvault`. A repair drops the direct
+grant, an install run as SYSTEM grants the group only, and upgrading from 0.1.2 or older recreates the group.
 
 ### Why MD5 is in the code
 
