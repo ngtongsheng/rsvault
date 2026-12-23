@@ -1,8 +1,11 @@
 # Installs an MSI in a throwaway Windows Sandbox and passes only if msiexec exits 0, the service runs and, in the
 # same logon session, `rsvault` found on the machine PATH reaches it. A failed mount on `on` is reported, not fatal.
 # The sandbox is a clean Windows, so it catches runtime dependencies that a developer machine hides.
+# -StandardUser launches the install and the `rsvault` steps as a new non-admin user, as a user who is not yet elevated
+# does: actions that need admin but run as the caller then fail.
 param(
     [Parameter(Mandatory)][string]$Msi,
+    [switch]$StandardUser,
     [int]$TimeoutSeconds = 600
 )
 
@@ -31,17 +34,20 @@ New-Item -ItemType Directory -Path $work | Out-Null
 Copy-Item -LiteralPath $Msi -Destination (Join-Path $work 'package.msi')
 
 # msiexec runs from the sandbox's own disk: the installer service may not reach the mapped folder.
+# test.ps1 is what the launching user does; inner.ps1 runs it as the sandbox admin or as a standard user.
 # result.txt is renamed into place so the host never reads a half-written file.
 # The guest shuts itself down: killing the host processes instead leaves the VM running.
-Set-Content -LiteralPath (Join-Path $work 'inner.ps1') -Encoding ASCII -Value @'
+Set-Content -LiteralPath (Join-Path $work 'test.ps1') -Encoding ASCII -Value @'
+param([Parameter(Mandatory)][string]$Run, [string]$WaitFor)
 $ErrorActionPreference = 'Stop'
-$share = 'C:\rsvault-test'
-trap { "error=$_" | Set-Content "$share\result.txt"; shutdown.exe /s /t 5; exit 1 }
-Copy-Item "$share\package.msi" "$env:TEMP\package.msi"
+trap { "error=$_" | Set-Content "$Run\result.tmp"; exit 1 }
+# Another user's process can inherit the admin's TEMP, which it cannot write to.
+$env:TEMP = $Run
+$env:TMP = $Run
+while ($WaitFor -and -not (Test-Path -LiteralPath $WaitFor)) { Start-Sleep -Seconds 1 }
 $msiexec = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$env:TEMP\package.msi`" /qn /l*v `"$env:TEMP\install.log`""
 $service = Get-Service -Name rsvault -ErrorAction SilentlyContinue
 $state = if ($service) { $service.Status } else { 'missing' }
-Copy-Item "$env:TEMP\install.log" "$share\install.log"
 
 # This process started before the install, as a user's open session would: take only the new machine PATH.
 # Its sign-in token cannot show the new group, so only the direct grant lets it through.
@@ -72,11 +78,62 @@ $steps = @(
     Invoke-Rsvault off 'off', 'try', '--json'
 )
 @(
+    "launcher_admin=$(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))"
     "msiexec_exit=$($msiexec.ExitCode)"
     "service=$state"
     "vcruntime140=$(Test-Path "$env:SystemRoot\System32\vcruntime140.dll")"
+    "VerifiedAndReputablePolicyState=$((Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy).VerifiedAndReputablePolicyState)"
     $steps
-) | Set-Content "$share\result.tmp"
+) | Set-Content "$Run\result.tmp"
+'@
+
+Set-Content -LiteralPath (Join-Path $work 'inner.ps1') -Encoding ASCII -Value @'
+param([switch]$StandardUser)
+$ErrorActionPreference = 'Stop'
+$share = 'C:\rsvault-test'
+trap { "error=$_" | Set-Content "$share\result.txt"; shutdown.exe /s /t 5; exit 1 }
+$run = if ($StandardUser) { 'C:\rsvault-run' } else { $env:TEMP }
+if ($StandardUser) {
+    New-Item -ItemType Directory -Path $run | Out-Null
+    icacls.exe $run /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "icacls exit $LASTEXITCODE" }
+}
+# Smart App Control blocks the unsigned rsvault.exe: off in this sandbox only, to match a target PC that has it off.
+reg.exe add HKLM\SYSTEM\CurrentControlSet\Control\CI\Policy /v VerifiedAndReputablePolicyState /t REG_DWORD /d 0 /f |
+    Out-Null
+if ($LASTEXITCODE -ne 0) { throw "reg add CI policy exit $LASTEXITCODE" }
+CiTool.exe --refresh --json | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "CiTool exit $LASTEXITCODE" }
+Copy-Item "$share\package.msi" "$run\package.msi"
+Copy-Item "$share\test.ps1" "$run\test.ps1"
+
+if ($StandardUser) {
+    # A throwaway account in a throwaway sandbox.
+    $name = 'standard'
+    $password = 'Dummy-Pw0rd!'
+    net.exe user $name $password /add | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "net user exit $LASTEXITCODE" }
+    $credential = New-Object System.Management.Automation.PSCredential($name,
+        (ConvertTo-SecureString $password -AsPlainText -Force))
+    $sid = (New-Object System.Security.Principal.NTAccount($name)).Translate(
+        [System.Security.Principal.SecurityIdentifier]).Value
+    $user = Start-Process powershell.exe -Credential $credential -LoadUserProfile -WorkingDirectory $run -PassThru `
+        -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File $run\test.ps1 -Run $run -WaitFor $run\go"
+    # AlwaysInstallElevated stands in for the UAC prompt: immediate custom actions still run as the user, deferred
+    # ones as SYSTEM. It needs the machine value and the user's, whose hive is loaded only while the user runs.
+    foreach ($hive in 'HKLM', "HKU\$sid") {
+        reg.exe add "$hive\SOFTWARE\Policies\Microsoft\Windows\Installer" /v AlwaysInstallElevated /t REG_DWORD /d 1 /f |
+            Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "reg add $hive exit $LASTEXITCODE" }
+    }
+    New-Item -ItemType File -Path "$run\go" | Out-Null
+    $user.WaitForExit()
+} else {
+    & "$run\test.ps1" -Run $run
+}
+
+if (Test-Path -LiteralPath "$run\install.log") { Copy-Item "$run\install.log" "$share\install.log" }
+Copy-Item "$run\result.tmp" "$share\result.tmp"
 Rename-Item "$share\result.tmp" 'result.txt'
 shutdown.exe /s /t 5
 '@
@@ -92,7 +149,7 @@ Set-Content -LiteralPath $config -Encoding UTF8 -Value @"
     </MappedFolder>
   </MappedFolders>
   <LogonCommand>
-    <Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\rsvault-test\inner.ps1</Command>
+    <Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\rsvault-test\inner.ps1$(if ($StandardUser) { ' -StandardUser' })</Command>
   </LogonCommand>
 </Configuration>
 "@
