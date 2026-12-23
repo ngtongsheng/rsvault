@@ -17,9 +17,9 @@ use serde::{Deserialize, Serialize};
 use widestring::U16CString;
 use zeroize::Zeroizing;
 
-use crate::output::{Error, ErrorKind};
 use crate::registry;
 use crate::service;
+use crate::{Error, ErrorKind};
 
 pub const PIPE: &str = r"\\.\pipe\rsvault";
 /// A request is a name and a password; anything near this size is not ours.

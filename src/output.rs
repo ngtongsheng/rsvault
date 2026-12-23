@@ -1,114 +1,14 @@
-//! Output contract for the CLI: error kinds and exit codes, JSON shapes, and human text.
+//! Output contract for the CLI: JSON shapes and human text. Error kinds and exit codes are in the library.
 //!
 //! Success prints one JSON object on stdout or today's human text; errors print to stderr with the
 //! exit code for their kind.
 
-use std::fmt;
 use std::io;
 use std::process::ExitCode;
 
-use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ErrorKind {
-    Other,
-    Usage,
-    NotFound,
-    WrongPassword,
-    ServiceUnavailable,
-    Conflict,
-    InputNeeded,
-}
-
-impl ErrorKind {
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::Other => "other",
-            Self::Usage => "usage",
-            Self::NotFound => "not_found",
-            Self::WrongPassword => "wrong_password",
-            Self::ServiceUnavailable => "service_unavailable",
-            Self::Conflict => "conflict",
-            Self::InputNeeded => "input_needed",
-        }
-    }
-
-    pub fn exit_code(self) -> u8 {
-        match self {
-            Self::Other => 1,
-            Self::Usage => 2,
-            Self::NotFound => 3,
-            Self::WrongPassword => 4,
-            Self::ServiceUnavailable => 5,
-            Self::Conflict => 6,
-            Self::InputNeeded => 7,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Error {
-    pub kind: ErrorKind,
-    pub message: String,
-}
-
-impl Error {
-    pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
-        Self {
-            kind,
-            message: message.into(),
-        }
-    }
-
-    pub fn other(message: impl Into<String>) -> Self {
-        Self::new(ErrorKind::Other, message)
-    }
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for Error {}
-
-impl From<io::Error> for Error {
-    fn from(e: io::Error) -> Self {
-        let kind = match e.kind() {
-            io::ErrorKind::AlreadyExists => ErrorKind::Conflict,
-            _ => ErrorKind::Other,
-        };
-        Self::new(kind, e.to_string())
-    }
-}
-
-impl From<crate::registry::RegistryError> for Error {
-    fn from(e: crate::registry::RegistryError) -> Self {
-        let kind = match &e {
-            crate::registry::RegistryError::NotFound(_) => ErrorKind::NotFound,
-            crate::registry::RegistryError::Conflict(_) => ErrorKind::Conflict,
-            _ => ErrorKind::Other,
-        };
-        Self::new(kind, e.to_string())
-    }
-}
-
-impl From<rsvault::vault::VaultError> for Error {
-    fn from(e: rsvault::vault::VaultError) -> Self {
-        let kind = match &e {
-            rsvault::vault::VaultError::WrongPasswordOrTampered => ErrorKind::WrongPassword,
-            rsvault::vault::VaultError::Io(io_error)
-                if io_error.kind() == io::ErrorKind::AlreadyExists =>
-            {
-                ErrorKind::Conflict
-            }
-            _ => ErrorKind::Other,
-        };
-        Self::new(kind, e.to_string())
-    }
-}
+use rsvault::Error;
+use rsvault::ops::{CreateResult, DeleteResult, OffResult, OnResult};
+use serde::Serialize;
 
 #[derive(Serialize)]
 struct Success<'a, T: Serialize> {
@@ -139,37 +39,6 @@ pub fn error_json(error: &Error) -> String {
         },
     };
     serde_json::to_string(&envelope).expect("serialising strings cannot fail")
-}
-
-#[derive(Serialize)]
-pub struct CreateResult {
-    pub name: String,
-    pub file: String,
-    pub mount: String,
-    pub drive: Option<char>,
-    pub size_bytes: u64,
-}
-
-#[derive(Serialize)]
-pub struct OnResult {
-    pub name: String,
-    pub path: String,
-    #[serde(skip)]
-    pub message: String,
-}
-
-#[derive(Serialize)]
-pub struct OffResult {
-    pub name: String,
-    #[serde(skip)]
-    pub message: String,
-}
-
-#[derive(Serialize)]
-pub struct DeleteResult {
-    pub name: String,
-    #[serde(skip)]
-    pub off_message: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -287,6 +156,7 @@ pub fn report_error(error: &Error, json: bool) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rsvault::ErrorKind;
 
     #[test]
     fn each_kind_maps_to_its_code_and_exit_code() {

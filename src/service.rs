@@ -24,10 +24,10 @@ use windows_services::{Command as ServiceCommand, Service};
 
 use crate::ipc::{self, OnVault, Request, Response};
 use crate::mount::{self, MountPoint};
-use crate::output::{Error, ErrorKind};
 use crate::registry::Registry;
 use crate::server::{self, VaultServer};
 use crate::storage;
+use crate::{Error, ErrorKind};
 
 type Listener = PipeListener<pipe_mode::Bytes, pipe_mode::Bytes>;
 type Client = DuplexPipeStream<pipe_mode::Bytes>;

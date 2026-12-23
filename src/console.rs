@@ -3,9 +3,10 @@
 use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 
+use rsvault::ops;
 use zeroize::Zeroizing;
 
-use crate::{cli, registry};
+use crate::cli;
 
 /// Whether prompts are allowed: stdin is a terminal and `--json` is not set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,9 +38,7 @@ pub fn intro(title: &str) -> io::Result<()> {
 
 pub fn prompt_name() -> io::Result<String> {
     cliclack::input("Vault name")
-        .validate(|input: &String| {
-            registry::validate_name(input).map_err(|error| error.to_string())
-        })
+        .validate(|input: &String| ops::validate_name(input).map_err(|error| error.to_string()))
         .interact()
 }
 

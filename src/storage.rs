@@ -9,7 +9,7 @@ use std::io;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rsvault::iscsi::chap::Chap;
+use crate::iscsi::chap::Chap;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use wmi::{AuthLevel, WMIConnection, quote_and_escape_wql_str};

@@ -9,13 +9,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
-use rsvault::block::BlockDevice;
-use rsvault::iscsi;
-use rsvault::iscsi::chap::Chap;
-use rsvault::vault::{self, EncryptedDevice};
+use crate::block::BlockDevice;
+use crate::iscsi;
+use crate::iscsi::chap::Chap;
+use crate::vault::{self, EncryptedDevice};
 use zeroize::Zeroizing;
 
-use crate::output::Error;
+use crate::Error;
 
 /// Portal ports for vaults that are on, one each: up to 10 vaults on at once.
 const VAULT_PORTS: RangeInclusive<u16> = 3260..=3269;

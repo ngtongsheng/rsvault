@@ -8,12 +8,12 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use std::thread;
 use std::time::Duration;
 
-use rsvault::iscsi::chap::Chap;
+use crate::iscsi::chap::Chap;
 
-use crate::output::{Error, ErrorKind};
 use crate::registry::VaultEntry;
 use crate::storage::{self, Disk, PARTITION_STYLE_RAW, Partition, Storage};
 use crate::volume_acl;
+use crate::{Error, ErrorKind};
 
 /// Where the vault's volume appears.
 pub enum AccessPath<'a> {
