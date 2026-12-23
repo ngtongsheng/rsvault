@@ -47,7 +47,24 @@
         <Media Id="1" Cabinet="media1.cab" EmbedCab="yes" DiskPrompt="CD-ROM #1" />
         <Property Id="DiskPrompt" Value="rsvault Installation" />
 
+        <Icon Id="VaultIcon.ico" SourceFile="assets\vault.ico" />
+        <Property Id="ARPPRODUCTICON" Value="VaultIcon.ico" />
+
         <Directory Id="TARGETDIR" Name="SourceDir">
+            <Directory Id="ProgramMenuFolder">
+                <!-- A shortcut that is not advertised needs a key path under HKCU (ICE38, ICE43), also when the Start
+                     menu folder is the machine's. -->
+                <Component Id="VaultShortcut" Guid="2B9DF0EC-25C9-4B0A-A182-52943A2EBADC">
+                    <RegistryValue Root="HKCU" Key="Software\rsvault" Name="VaultShortcut" Type="integer" Value="1" KeyPath="yes" />
+                    <Shortcut
+                        Id="VaultStartMenu"
+                        Name="Vault"
+                        Description="Turn rsvault vaults on and off."
+                        Target="[APPLICATIONFOLDER]rsvault-gui.exe"
+                        WorkingDirectory="APPLICATIONFOLDER"
+                        Icon="VaultIcon.ico" />
+                </Component>
+            </Directory>
             <Directory Id="$(var.PlatformProgramFilesFolder)" Name="PFiles">
                 <Directory Id="APPLICATIONFOLDER" Name="rsvault">
                     <Component Id="RsvaultFiles" Guid="F3D58B96-A1B7-4916-A9C8-02E04E4389C7">
@@ -57,6 +74,11 @@
                             DiskId="1"
                             Source="$(var.CargoTargetBinDir)\rsvault.exe"
                             KeyPath="yes" />
+                        <File
+                            Id="RsvaultGuiExe"
+                            Name="rsvault-gui.exe"
+                            DiskId="1"
+                            Source="$(var.CargoTargetBinDir)\rsvault-gui.exe" />
                         <File
                             Id="AllowedUserMarker"
                             Name="allowed-user"
@@ -104,6 +126,7 @@
             Display="expand"
             Absent="disallow">
             <ComponentRef Id="RsvaultFiles" />
+            <ComponentRef Id="VaultShortcut" />
         </Feature>
 
         <SetProperty Id="ARPINSTALLLOCATION" Value="[APPLICATIONFOLDER]" After="CostFinalize" />

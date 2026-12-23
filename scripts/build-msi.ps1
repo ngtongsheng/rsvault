@@ -47,10 +47,12 @@ if (-not (Test-Path -LiteralPath $ExpectedMsi)) {
   throw "expected MSI not found: $ExpectedMsi"
 }
 # A VC++ runtime import stops the service starting on a Windows without the redistributable.
-$Exe = Join-Path $RepoRoot 'target\release\rsvault.exe'
-$exeText = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($Exe))
-if ($exeText -match 'VCRUNTIME140') {
-  throw "$Exe imports VCRUNTIME140; the CRT must be linked statically (.cargo/config.toml)"
+foreach ($name in 'rsvault.exe', 'rsvault-gui.exe') {
+  $Exe = Join-Path $RepoRoot "target\release\$name"
+  $exeText = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($Exe))
+  if ($exeText -match 'VCRUNTIME140') {
+    throw "$Exe imports VCRUNTIME140; the CRT must be linked statically (.cargo/config.toml)"
+  }
 }
 $item = Get-Item -LiteralPath $ExpectedMsi
 Write-Host "Built $($item.FullName) ($($item.Length) bytes)"

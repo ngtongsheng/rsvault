@@ -1,5 +1,7 @@
 # Installs an MSI in a throwaway Windows Sandbox and passes only if msiexec exits 0, the service runs and, in the
 # same logon session, `rsvault` found on the machine PATH reaches it. A failed mount on `on` is reported, not fatal.
+# The Start menu shortcut "Vault" must open a window that is still running after 10 s, with the virtual GPU off, and
+# the uninstall must remove both.
 # The sandbox is a clean Windows, so it catches runtime dependencies that a developer machine hides.
 # -StandardUser launches the install and the `rsvault` steps as a new non-admin user, as a user who is not yet elevated
 # does: actions that need admin but run as the caller then fail.
@@ -77,6 +79,31 @@ $steps = @(
     Invoke-Rsvault on 'on', 'try', '--password-stdin', '--json' 'dummy'
     Invoke-Rsvault off 'off', 'try', '--json'
 )
+
+$shortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Vault.lnk'
+$gui = Join-Path $env:ProgramFiles 'rsvault\rsvault-gui.exe'
+$target = if (Test-Path -LiteralPath $shortcut) {
+    (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath
+}
+$steps += "shortcut_target=$($target -eq $gui)"
+if (Test-Path -LiteralPath $gui) {
+    # The window has no console: a redirected stderr is the only place it can say why it did not start.
+    $window = Start-Process -FilePath $gui -PassThru -RedirectStandardError "$Run\gui.err"
+    $null = $window.Handle
+    Start-Sleep -Seconds 10
+    if ($window.HasExited) {
+        $steps += "gui=exited $($window.ExitCode)"
+    } else {
+        $steps += 'gui=running'
+        Stop-Process -Id $window.Id
+        $window.WaitForExit()
+    }
+    $steps += "gui_error=$(Get-Content -LiteralPath "$Run\gui.err")"
+}
+
+$msiexecRemove = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/x `"$Run\package.msi`" /qn /l*v `"$Run\uninstall.log`""
+$steps += "uninstall_exit=$($msiexecRemove.ExitCode)"
+$steps += "uninstall_left=$(@($gui, $shortcut | Where-Object { Test-Path -LiteralPath $_ }) -join ' ')"
 @(
     "launcher_admin=$(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))"
     "msiexec_exit=$($msiexec.ExitCode)"
@@ -132,7 +159,9 @@ if ($StandardUser) {
     & "$run\test.ps1" -Run $run
 }
 
-if (Test-Path -LiteralPath "$run\install.log") { Copy-Item "$run\install.log" "$share\install.log" }
+foreach ($log in 'install.log', 'uninstall.log') {
+    if (Test-Path -LiteralPath "$run\$log") { Copy-Item "$run\$log" "$share\$log" }
+}
 Copy-Item "$run\result.tmp" "$share\result.tmp"
 Rename-Item "$share\result.tmp" 'result.txt'
 shutdown.exe /s /t 5
@@ -141,6 +170,7 @@ shutdown.exe /s /t 5
 $config = Join-Path $work 'test.wsb'
 Set-Content -LiteralPath $config -Encoding UTF8 -Value @"
 <Configuration>
+  <vGPU>Disable</vGPU>
   <MappedFolders>
     <MappedFolder>
       <HostFolder>$([Security.SecurityElement]::Escape($work))</HostFolder>
@@ -185,10 +215,12 @@ $mounted = $result -contains 'on_exit=0' -and $result -contains 'off_exit=0'
 # The sandbox may lack what the iSCSI mount needs. Every other `on` failure has another exit code or text.
 $mountUnsupported = $result -contains 'on_exit=1' -and
     [bool]($result -match '^on_output=.*(MSiSCSI|iSCSI|MSFT_|WMI|no disk appeared)')
-if ($installed -and $reached -and ($mounted -or $mountUnsupported)) {
+$window = $result -contains 'shortcut_target=True' -and $result -contains 'gui=running'
+$removed = $result -contains 'uninstall_exit=0' -and $result -contains 'uninstall_left='
+if ($installed -and $reached -and ($mounted -or $mountUnsupported) -and $window -and $removed) {
     if ($mountUnsupported) { Write-Warning 'the sandbox could not mount the vault; on and off are not proven' }
     Write-Host 'PASS'
     exit 0
 }
-Write-Host "FAIL: see $(Join-Path $work 'install.log')"
+Write-Host "FAIL: see the logs in $work"
 exit 1
