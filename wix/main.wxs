@@ -2,9 +2,11 @@
 <!--
   Per-machine rsvault installer (WiX v3, built by cargo-wix).
   The MSI owns the rsvault Users local group, the allowed-user marker ACL, the service and uninstall cleanup.
-  EnsureVaultGroup creates the group and resolves its SID into RSVAULT_GROUP_SID for ServiceInstall Arguments.
-  setup.ps1 runs deferred as SYSTEM: before InstallServices it adds the installing user and locks down the marker;
-  on uninstall (before RemoveFiles) it removes the group and leftover service log. An upgrade keeps the group.
+  Immediate custom actions only build command lines: they run with the launching user's token, which may not be
+  elevated.
+  setup.ps1 runs deferred as SYSTEM: between InstallServices and StartServices it creates the group, adds the
+  installing user, locks down the marker and puts the group SID in the service command line; on uninstall (before
+  RemoveFiles) it removes the group and leftover service log. An upgrade keeps the group.
   The installing user is also granted directly, so no sign-out is needed. Only a first install or an upgrade, which
   need an administrator, names that user: any user may start a repair, and it must not let them in. An install run
   as SYSTEM has no such user and grants the group only.
@@ -37,14 +39,13 @@
             InstallScope="perMachine"
             SummaryCodepage="1252" />
 
-        <!-- The old product's uninstall deletes the group, so it must finish before EnsureVaultGroup. -->
+        <!-- The old product's uninstall deletes the group, so it must finish before SetupInstall. -->
         <MajorUpgrade
             Schedule="afterInstallValidate"
             DowngradeErrorMessage="A newer version of [ProductName] is already installed. Setup will now exit." />
 
         <Media Id="1" Cabinet="media1.cab" EmbedCab="yes" DiskPrompt="CD-ROM #1" />
         <Property Id="DiskPrompt" Value="rsvault Installation" />
-        <Property Id="RSVAULT_GROUP_SID" Secure="yes" />
 
         <Directory Id="TARGETDIR" Name="SourceDir">
             <Directory Id="$(var.PlatformProgramFilesFolder)" Name="PFiles">
@@ -67,6 +68,8 @@
                             DiskId="1"
                             Source="wix\setup.ps1" />
                         <Environment Id="PathEntry" Name="PATH" Value="[APPLICATIONFOLDER]" Action="set" Part="last" System="yes" Permanent="no" />
+                        <!-- S-1-0-0 is nobody: these arguments are fixed before the group exists, and SetupInstall
+                             replaces them. If it did not run, the service would let no one in. -->
                         <ServiceInstall
                             Id="RsvaultService"
                             Name="rsvault"
@@ -77,7 +80,7 @@
                             ErrorControl="normal"
                             Vital="yes"
                             Account="LocalSystem"
-                            Arguments="service --group-sid [RSVAULT_GROUP_SID] [ServiceUserArgument]" />
+                            Arguments="service --group-sid S-1-0-0" />
                         <RemoveFolder Id="RemoveApplicationFolder" Directory="APPLICATIONFOLDER" On="uninstall" />
                         <ServiceControl
                             Id="RsvaultServiceControl"
@@ -105,16 +108,6 @@
 
         <SetProperty Id="ARPINSTALLLOCATION" Value="[APPLICATIONFOLDER]" After="CostFinalize" />
 
-        <SetProperty Id="ServiceUserArgument" Value="--user-sid [UserSID]" Sequence="execute" After="EnsureVaultGroup">NOT Installed AND NOT (REMOVE = "ALL") AND (UserSID &lt;&lt; "S-1-5-21-" OR UserSID &lt;&lt; "S-1-12-1-")</SetProperty>
-
-        <Binary Id="EnsureGroupScript" SourceFile="wix\ensure-group.js" />
-        <CustomAction
-            Id="EnsureVaultGroup"
-            BinaryKey="EnsureGroupScript"
-            JScriptCall="EnsureVaultGroup"
-            Execute="immediate"
-            Return="check" />
-
         <CustomAction
             Id="SetupInstall"
             BinaryKey="WixCA"
@@ -126,7 +119,7 @@
             Id="SetupInstallSetData"
             Property="SetupInstall"
             Execute="immediate"
-            Value="&quot;[SystemFolder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#SetupScript]&quot; -Mode install -GroupSid [RSVAULT_GROUP_SID]" />
+            Value="&quot;[SystemFolder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#SetupScript]&quot; -Mode install" />
         <CustomAction
             Id="SetupInstallAddUser"
             Property="SetupInstall"
@@ -147,10 +140,9 @@
             Value="&quot;[SystemFolder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[#SetupScript]&quot; -Mode uninstall" />
 
         <InstallExecuteSequence>
-            <Custom Action="EnsureVaultGroup" After="RemoveExistingProducts">NOT (REMOVE = "ALL")</Custom>
-            <Custom Action="SetupInstallSetData" After="EnsureVaultGroup">NOT (REMOVE = "ALL")</Custom>
+            <Custom Action="SetupInstallSetData" After="RemoveExistingProducts">NOT (REMOVE = "ALL")</Custom>
             <Custom Action="SetupInstallAddUser" After="SetupInstallSetData">NOT Installed AND NOT (REMOVE = "ALL") AND (UserSID &lt;&lt; "S-1-5-21-" OR UserSID &lt;&lt; "S-1-12-1-")</Custom>
-            <Custom Action="SetupInstall" After="InstallFiles">NOT (REMOVE = "ALL")</Custom>
+            <Custom Action="SetupInstall" After="InstallServices">NOT (REMOVE = "ALL")</Custom>
             <Custom Action="SetupUninstallSetData" After="DeleteServices">REMOVE = "ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
             <Custom Action="SetupUninstall" After="SetupUninstallSetData">REMOVE = "ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
         </InstallExecuteSequence>

@@ -1,6 +1,6 @@
 # Install-time tasks the MSI runs as SYSTEM (deferred custom actions):
-# install: verify the rsvault Users group and SID, add the installing user, restrict allowed-user to both. Without
-# -UserSid (a repair, or an install run as SYSTEM) only the group is granted.
+# install: create the rsvault Users group if absent, add the installing user, restrict allowed-user to both and grant
+# both in the service command line. Without -UserSid (a repair, or an install run as SYSTEM) only the group is granted.
 # uninstall: make sure the service and its log are gone and remove the rsvault Users group.
 # The CA's PowerShell is 32-bit (SystemFolder is SysWOW64 in the x64 package), so use .NET SID classes and
 # net.exe instead of the 64-bit-only LocalAccounts cmdlets.
@@ -8,7 +8,6 @@ param(
     [Parameter(Mandatory = $true)]
     [ValidateSet('install', 'uninstall')]
     [string]$Mode,
-    [string]$GroupSid = '',
     [string]$UserSid = ''
 )
 
@@ -38,6 +37,28 @@ function Get-AccountName {
     }
 }
 
+# $null when the group does not exist. The computer name keeps a domain group of the same name out.
+function Get-VaultGroupSid {
+    $account = New-Object System.Security.Principal.NTAccount("$env:COMPUTERNAME\$GroupName")
+    try {
+        return $account.Translate([System.Security.Principal.SecurityIdentifier]).Value
+    } catch [System.Security.Principal.IdentityNotMappedException] {
+        return $null
+    }
+}
+
+function New-VaultGroup {
+    $createOutput = & $NetExe localgroup $GroupName /add 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "net localgroup failed creating '${GroupName}': $($createOutput -join ' ')"
+    }
+    $sid = Get-VaultGroupSid
+    if (-not $sid) {
+        throw "local group '$GroupName' was not created"
+    }
+    return $sid
+}
+
 function Get-LocalGroupNames {
     param([string]$Name)
     $output = & $NetExe localgroup $Name 2>&1
@@ -48,7 +69,6 @@ function Get-LocalGroupNames {
 }
 
 function Install-Rsvault {
-    Assert-Sid -Value $GroupSid -Name 'group SID'
     if ($UserSid) {
         Assert-Sid -Value $UserSid -Name 'installing user SID'
     }
@@ -58,23 +78,17 @@ function Install-Rsvault {
         throw "marker file $marker is missing"
     }
 
-    if ((Get-LocalGroupNames -Name $GroupName).Count -eq 0) {
-        throw "local group '$GroupName' was not created"
+    $groupSid = Get-VaultGroupSid
+    if (-not $groupSid) {
+        $groupSid = New-VaultGroup
     }
-    try {
-        $actualSid = (New-Object System.Security.Principal.NTAccount($GroupName)).Translate(
-            [System.Security.Principal.SecurityIdentifier]).Value
-    } catch {
-        throw "cannot resolve local group '$GroupName': $($_.Exception.Message)"
-    }
-    if ($actualSid -ne $GroupSid) {
-        throw "local group '$GroupName' has SID $actualSid, expected $GroupSid"
-    }
+    Assert-Sid -Value $groupSid -Name 'group SID'
 
     if ($UserSid) {
         Add-InstallingUser
     }
-    Set-MarkerAccess -Path $marker
+    Set-MarkerAccess -Path $marker -GroupSid $groupSid
+    Set-ServiceCommandLine -GroupSid $groupSid
 }
 
 function Add-InstallingUser {
@@ -102,7 +116,7 @@ function Add-InstallingUser {
 
 # Replaces the whole access list in one step, so no entry of an earlier installing user survives.
 function Set-MarkerAccess {
-    param([string]$Path)
+    param([string]$Path, [string]$GroupSid)
     $sddl = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;$GroupSid)"
     if ($UserSid) {
         $sddl += "(A;;FR;;;$UserSid)"
@@ -110,6 +124,23 @@ function Set-MarkerAccess {
     $security = New-Object System.Security.AccessControl.FileSecurity
     $security.SetSecurityDescriptorSddlForm($sddl, [System.Security.AccessControl.AccessControlSections]::Access)
     [System.IO.File]::SetAccessControl($Path, $security)
+}
+
+# Through the service manager, which starts the service from its cached configuration, not from the registry.
+function Set-ServiceCommandLine {
+    param([string]$GroupSid)
+    $commandLine = "`"$(Join-Path $PSScriptRoot 'rsvault.exe')`" service --group-sid $GroupSid"
+    if ($UserSid) {
+        $commandLine += " --user-sid $UserSid"
+    }
+    $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='$ServiceName'"
+    if (-not $service) {
+        throw "service $ServiceName is not installed"
+    }
+    $result = Invoke-CimMethod -InputObject $service -MethodName Change -Arguments @{ PathName = $commandLine }
+    if ($result.ReturnValue -ne 0) {
+        throw "cannot set the $ServiceName command line: Win32_Service.Change returned $($result.ReturnValue)"
+    }
 }
 
 function Uninstall-Rsvault {
@@ -123,7 +154,7 @@ function Uninstall-Rsvault {
     if (Test-Path -LiteralPath $logFile) {
         Remove-Item -LiteralPath $logFile -Force
     }
-    if ((Get-LocalGroupNames -Name $GroupName).Count -gt 0) {
+    if (Get-VaultGroupSid) {
         $deleteOutput = & $NetExe localgroup $GroupName /delete 2>&1
         if ($LASTEXITCODE -ne 0) {
             throw "net localgroup failed removing '${GroupName}': $($deleteOutput -join ' ')"

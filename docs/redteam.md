@@ -176,7 +176,7 @@ be reachable off this machine"; the pipe check stops another user squatting the 
 - The vault header is AEAD-authenticated with every field as AAD, so header tampering reads back as `wrong_password`
   (`src/vault/crypto.rs`, `src/vault/header.rs`).
 - SID handling is injection-safe: `validate_sid`/`pipe_sddl` reject anything that could break the SDDL string
-  (`src/ipc.rs`; the JScript CA re-validates, `wix/ensure-group.js`).
+  (`src/ipc.rs`; the MSI's install step re-validates, `wix/setup.ps1`).
 - IPC is bounded and leak-resistant: message and password size caps, `Debug` redacts the password, parse errors do
   not echo input (`src/ipc.rs`).
 - The registry rejects relative paths, duplicate name/file/mount (case-insensitive) and unknown fields; names are
