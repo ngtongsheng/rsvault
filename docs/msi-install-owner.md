@@ -8,6 +8,10 @@ Since v0.1.3 the installing user is also granted directly and can run `rsvault` 
 checks the group path, so it keeps the sign-in between its two phases; `scripts\sandbox-install-test.ps1` is the test
 of the no-sign-out path.
 
+The install step creates `rsvault Users`. This script installs with an elevated `msiexec`, so it does not cover a
+launch from a normal session (v0.1.3 and older fail there with error 1603, unless installed from an admin prompt);
+`scripts\sandbox-install-test.ps1` does.
+
 ## Before you start
 
 - Use a normal PowerShell window, **not** "Run as administrator".
@@ -15,7 +19,7 @@ of the no-sign-out path.
   vault is 8 MiB under `%TEMP%` with isolated `APPDATA`/`USERPROFILE`; the script never touches real user vaults or
   the real registry.
 - Build the MSI if needed: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-msi.ps1` (expects
-  `target\wix\rsvault-0.1.3-x86_64.msi`).
+  `target\wix\rsvault-0.1.4-x86_64.msi`).
 - **Service from an earlier development build:** if `sc.exe qc rsvault` shows `--app-dir`, remove the old
   service first from normal PowerShell and accept its UAC prompt:
 
@@ -33,7 +37,7 @@ of the no-sign-out path.
 ## Run
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\msi-install-test.ps1 -Msi target\wix\rsvault-0.1.3-x86_64.msi
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\msi-install-test.ps1 -Msi target\wix\rsvault-0.1.4-x86_64.msi
 ```
 
 UAC prompts: MSI install, adding the second account to `rsvault Users` (and removing it first if it was already a
@@ -100,7 +104,7 @@ the script attempts elevated MSI uninstall cleanup if the MSI is still installed
 it from normal PowerShell and accept UAC:
 
 ```powershell
-msiexec.exe /x target\wix\rsvault-0.1.3-x86_64.msi /qn
+msiexec.exe /x target\wix\rsvault-0.1.4-x86_64.msi /qn
 ```
 
 The script deletes its isolated temp root automatically; it only creates and removes paths under `%TEMP%`.

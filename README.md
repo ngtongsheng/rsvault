@@ -2,7 +2,7 @@
 
 Password-locked vault files for Windows: one encrypted file that appears as a normal folder or drive while it is on, and is only an opaque file when it is off.
 
-> **Beta.** v0.1.3 has had no outside human review, and the vault format and the command line may change before 1.0. Keep backups and do not rely on it for secrets whose loss would be serious. See [SECURITY.md](SECURITY.md) for what it does and does not protect against.
+> **Beta.** v0.1.4 has had no outside human review, and the vault format and the command line may change before 1.0. Keep backups and do not rely on it for secrets whose loss would be serious. See [SECURITY.md](SECURITY.md) for what it does and does not protect against.
 
 ## What it looks like
 
@@ -40,7 +40,8 @@ projects  unknown (the rsvault service is not running; install rsvault with the 
 
 Windows 11, x64. Tested on Windows 11 only. Locking and unlocking use the Microsoft iSCSI Initiator service that ships with Windows.
 
-- **MSI (recommended).** Download `rsvault-<version>-x86_64.msi` from the [Releases page](https://github.com/ngtongsheng/rsvault/releases) once a release is published. It installs per machine (it asks for administrator approval), puts `rsvault.exe` in `C:\Program Files\rsvault`, and installs the service that does the mounting. From v0.1.3 it also adds that folder to the system `PATH`, creates the local group `rsvault Users`, adds you to it and grants your account directly, so there is no sign-out: open a new terminal and run `rsvault`.
+- **MSI (recommended).** Download `rsvault-<version>-x86_64.msi` from the [Releases page](https://github.com/ngtongsheng/rsvault/releases) once a release is published. It installs per machine (it asks for administrator approval), puts `rsvault.exe` in `C:\Program Files\rsvault`, and installs the service that does the mounting. From v0.1.3 it also adds that folder to the system `PATH`, adds you to the local group `rsvault Users` (the elevated install step creates it) and grants your account directly, so there is no sign-out: open a new terminal and run `rsvault`.
+  - **v0.1.3 and older** fail with error 1603 unless installed from an admin prompt, so double-click and `winget install` from a normal session do not work. Use v0.1.4 or newer.
   - **Other local accounts** still need the group: an administrator adds each one (`net localgroup "rsvault Users" <account> /add`), and that account signs out and in.
   - **Revoking the installing account:** removing it from `rsvault Users` does not revoke its direct grant. Uninstall or reinstall rsvault.
   - **Repair** drops the direct grant. Access then comes from group membership, which reaches your session at your next sign-in.

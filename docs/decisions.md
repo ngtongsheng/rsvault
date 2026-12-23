@@ -105,3 +105,8 @@ signed-in user. Behaviour that follows:
 - An install run as SYSTEM has no installing user and grants the group only.
 - Upgrading from 0.1.2 or older recreates the group, because the old uninstall deletes it: members added by hand must
   be added again. Later upgrades keep the group.
+
+## 2026-12-23 · the elevated install step creates the group
+`setup.ps1`, run deferred as SYSTEM, creates `rsvault Users` and sets the service arguments. An immediate custom action
+runs with the launching user's filtered token and cannot create a group, so installs from a normal session failed with
+1603. Rejected: a bootstrapper; the service resolving the group by name.

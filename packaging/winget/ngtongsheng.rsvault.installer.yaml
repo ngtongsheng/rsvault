@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 PackageIdentifier: ngtongsheng.rsvault
-PackageVersion: 0.1.3
+PackageVersion: 0.1.4
 InstallerType: wix
 Scope: machine
 InstallModes:
@@ -12,7 +12,7 @@ Installers:
 - Architecture: x64
   InstallerType: wix
   Scope: machine
-  InstallerUrl: https://github.com/ngtongsheng/rsvault/releases/download/v0.1.3/rsvault-0.1.3-x86_64.msi
+  InstallerUrl: https://github.com/ngtongsheng/rsvault/releases/download/v0.1.4/rsvault-0.1.4-x86_64.msi
   InstallerSha256: "0000000000000000000000000000000000000000000000000000000000000000" # placeholder: scripts/winget-manifest.ps1 fills it from SHA256SUMS
 ManifestType: installer
 ManifestVersion: 1.28.0

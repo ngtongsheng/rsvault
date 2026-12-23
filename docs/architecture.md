@@ -5,7 +5,7 @@ folder or drive that any program can use. While it is off, there is only the fil
 comes from a loopback iSCSI disk, how the keys are derived, where the trust boundaries sit, what `on` and `off` do,
 and what an attacker-style review found in our own code.
 
-It describes rsvault v0.1.3, a beta that no outside human has reviewed. [SECURITY.md](../SECURITY.md) has the short
+It describes rsvault v0.1.4, a beta that no outside human has reviewed. [SECURITY.md](../SECURITY.md) has the short
 version of what it protects against and what it does not.
 
 ## The problem
@@ -180,7 +180,7 @@ Access control is layered; most layers were added after a review showed the earl
 *Five checks stand between a local account and another user's plaintext.*
 
 1. **Pipe access list.** SYSTEM full control, the `rsvault Users` group and the installing user read and write,
-   nobody else. The MSI creates the group and adds the installing user to it.
+   nobody else. The MSI's elevated install step creates the group and adds the installing user to it.
 2. **Marker file.** A file the service opens as the client, readable by the group and the installing user (besides
    SYSTEM and Administrators): the kernel rechecks access.
 3. **Per-owner check.** `off` and `status` act only on vaults whose volume root the caller can open.
@@ -192,7 +192,9 @@ Access control is layered; most layers were added after a review showed the earl
 Since v0.1.3 the MSI also grants the installing user directly in layers 1 and 2, because new group membership only
 reaches a session at the next sign-in; where the diagrams say group members, that user is included. The same
 installer adds the install folder to the system `PATH`, so a new terminal finds `rsvault`. A repair drops the direct
-grant, an install run as SYSTEM grants the group only, and upgrading from 0.1.2 or older recreates the group.
+grant, an install run as SYSTEM grants the group only, and upgrading from 0.1.2 or older recreates the group. v0.1.3
+and older created the group with the launching user's token, so they fail with error 1603 unless installed from an admin
+prompt.
 
 ### Why MD5 is in the code
 
