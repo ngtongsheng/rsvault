@@ -1,13 +1,15 @@
 # rsvault
 
 Windows-only Rust tool that creates a password-locked vault file and toggles it on (a normal Windows folder or
-drive) or off (only an opaque file left). One crate: library plus the `rsvault` binary. Dual licensed MIT OR
-Apache-2.0. Repository: https://github.com/ngtongsheng/rsvault.
+drive) or off (only an opaque file left). One crate: library plus the `rsvault` and `rsvault-gui`
+binaries. Dual licensed MIT OR Apache-2.0. Repository: https://github.com/ngtongsheng/rsvault.
 
 ## Layout
 | Path | Holds |
 |---|---|
 | `src/main.rs`, `src/cli.rs`, `src/output.rs`, `src/console.rs` | the CLI: clap commands, JSON and human output, exit codes, prompts |
+| `src/bin/rsvault-gui/` | the Vault window (`rsvault-gui.exe`, egui): view state, screens, dialogs, password field |
+| `src/ops/` | status, create, on, off and delete, shared by the CLI and the window; prints and prompts nothing |
 | `src/vault/` | vault file format, Argon2id key derivation, AES-256-XTS sectors, page-locked keys |
 | `src/iscsi/` | the loopback iSCSI target, including one-way CHAP (`chap.rs`) |
 | `src/service.rs`, `src/ipc.rs`, `src/server.rs` | the LocalSystem service, the named-pipe protocol, one target per vault that is on |

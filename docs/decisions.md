@@ -110,3 +110,20 @@ signed-in user. Behaviour that follows:
 `setup.ps1`, run deferred as SYSTEM, creates `rsvault Users` and sets the service arguments. An immediate custom action
 runs with the launching user's filtered token and cannot create a group, so installs from a normal session failed with
 1603. Rejected: a bootstrapper; the service resolving the group by name.
+
+## 2026-12-23 · the Vault window is egui, in the same crate and MSI
+A second binary, `rsvault-gui.exe`, with the Start menu shortcut and window title "Vault". The crate, folder and command
+stay `rsvault`. egui and eframe are pure Rust, so the password stays in our own process memory. It calls the operations
+in `src/ops/` instead of running the CLI, so no password goes over a pipe between processes. Closing the window leaves
+vaults on, as the service serves them. It ships in the MSI only: the zip is the CLI without a service, where `on` and
+`off` cannot work. Rejected: Tauri; Slint; shelling out to the CLI; locking on close; a separate installer.
+
+## 2026-12-23 · the window draws with wgpu
+eframe's `glow` renderer needs OpenGL 2.0 and the window exits without it, as seen in Windows
+Sandbox. `wgpu` starts there. Cost: a larger MSI (about 7.6 MB). Rejected: `glow`.
+
+## 2026-12-23 · what the window wipes of a password
+The typed characters live in one wiped-on-drop buffer that never reallocates, and egui's `TextEdit` is given only
+bullets, so its undo history and layout hold no password. Text in winit's and egui's input events (keys, paste, IME),
+text set through accessibility and the Windows clipboard are not wiped: that needs changes inside those libraries, and
+malware running as the user is already outside what rsvault protects against.

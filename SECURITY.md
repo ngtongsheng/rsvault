@@ -1,6 +1,6 @@
 # Security
 
-rsvault v0.1.4 is a beta. No outside human has reviewed it, and the vault format and the command line may change before 1.0. Do not rely on it for secrets whose loss would be serious.
+rsvault v0.2.0 is a beta. No outside human has reviewed it, and the vault format and the command line may change before 1.0. Do not rely on it for secrets whose loss would be serious.
 
 ## Supported versions
 
@@ -14,7 +14,8 @@ Include the version (`rsvault --version`), what you did, what you expected and w
 
 ## Scope of these notes
 
-A vault is one encrypted file; rsvault mounts it as a folder or drive only while you hold it on.
+A vault is one encrypted file; rsvault mounts it as a folder or drive only while you hold it on. These notes cover both
+front ends, the `rsvault` command and the Vault window (`rsvault-gui.exe`).
 
 
 ## What rsvault protects against
@@ -24,8 +25,8 @@ A vault is one encrypted file; rsvault mounts it as a folder or drive only while
   Administrators) can open the mounted volume. Other members of the `rsvault Users` group cannot read it, list it or
   turn it off. The decrypted data is served to Windows over a loopback iSCSI target that requires a one-time
   CHAP secret, generated for each `on` and known only to the service.
-- Another program pretending to be the rsvault service: the command-line tool checks that the named pipe belongs
-  to the real service before it sends your password.
+- Another program pretending to be the rsvault service: the command-line tool and the Vault window check that the
+  named pipe belongs to the real service before they send your password.
 - A password sent to the service is not logged, and a failed request does not echo your input.
 
 ## What it does not protect against
@@ -42,6 +43,11 @@ A vault is one encrypted file; rsvault mounts it as a folder or drive only while
 - A remote attacker: the data path is loopback only and rsvault opens no other network service.
 
 ## Known limitations
+- The Vault window cannot wipe every copy of a password you enter. Its own password buffer never moves and is wiped
+  when dropped, and egui's text field is given only bullets. Not wiped: the typed, pasted or IME-composed text that
+  winit and egui hold as input events before it reaches that buffer, text set by accessibility tools, and the Windows
+  clipboard, which keeps a pasted password until something replaces it. The buffer is not locked into RAM.
+- Closing the Vault window leaves vaults on. Turn them off to lock them.
 - From v0.1.3 the account that installs rsvault is granted directly on the service pipe and the `allowed-user`
   marker, besides the `rsvault Users` group, so it needs no sign-out. Removing that account from the group does not
   revoke its access: uninstall or reinstall rsvault. A repair drops the direct grant. An install run as SYSTEM grants

@@ -5,7 +5,7 @@ folder or drive that any program can use. While it is off, there is only the fil
 comes from a loopback iSCSI disk, how the keys are derived, where the trust boundaries sit, what `on` and `off` do,
 and what an attacker-style review found in our own code.
 
-It describes rsvault v0.1.4, a beta that no outside human has reviewed. [SECURITY.md](../SECURITY.md) has the short
+It describes rsvault v0.2.0, a beta that no outside human has reviewed. [SECURITY.md](../SECURITY.md) has the short
 version of what it protects against and what it does not.
 
 ## The problem
@@ -49,6 +49,8 @@ Mounting a disk needs administrator rights, and `on` should not prompt for UAC. 
 
 - **`rsvault.exe` as a CLI**, running as the user. It reads the user's vault list, asks for the password and talks to
   the service.
+- **`rsvault-gui.exe`, the Vault window**, also running as the user. It does what the CLI does through the same
+  library operations (`src/ops/`); see [The Vault window](#the-vault-window).
 - **The rsvault service**, the same executable run by the Service Control Manager as LocalSystem. It unlocks vaults,
   runs one iSCSI target per vault that is on, drives the initiator through WMI, formats and mounts the volume, and
   holds the keys.
@@ -68,6 +70,23 @@ damage it.
 The service never opens a path because the client named it. For `on` it impersonates the client, opens the vault file
 and checks the mount folder with the client's own rights, then serves the open handle, not the path. The mount folder
 and every folder above it are opened without following junctions and held without delete sharing until the mount is done.
+
+## The Vault window
+
+`rsvault-gui.exe` is a second binary of the same crate, built with egui and eframe and drawn with wgpu. The MSI installs
+it with a Start menu shortcut "Vault", which is also the window title; the zip holds the CLI only.
+
+The window and the CLI are two front ends over one set of operations in `src/ops/` (status, create, on, off, delete),
+which print and prompt for nothing. The window does not run the CLI, so no password crosses a pipe between two user
+processes; it reaches the service over the same named pipe, after the same server check. Operations run on a worker
+thread, and writing a new vault file on a thread of its own, so the window stays responsive. It will not close while a
+vault is being created. Closing it otherwise leaves vaults on, because the service serves them, not the window.
+
+The password fields keep the typed text in one wiped-on-drop buffer and hand egui only bullets. What that does not
+cover is listed in [SECURITY.md](../SECURITY.md#known-limitations). The released build has no console, so if the window
+fails to start, nothing is shown.
+
+In the sequences below, "the CLI" also stands for the window.
 
 ## The vault file
 
