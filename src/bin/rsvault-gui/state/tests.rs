@@ -1,0 +1,358 @@
+use super::*;
+use rsvault::ErrorKind;
+
+const ON: State = State::On { free_bytes: None };
+
+fn vault(name: &str, state: State) -> VaultStatus {
+    VaultStatus {
+        name: name.to_owned(),
+        file: format!("C:\\vaults\\{name}.rsv").into(),
+        file_missing: false,
+        size_bytes: Some(8 << 30),
+        drive: None,
+        access_path: format!("C:\\vaults\\{name}\\"),
+        state,
+    }
+}
+
+fn missing(name: &str) -> VaultStatus {
+    VaultStatus {
+        file_missing: true,
+        size_bytes: None,
+        ..vault(name, State::Off)
+    }
+}
+
+fn showing(vaults: Vec<VaultStatus>) -> ViewState {
+    let mut view = ViewState::default();
+    view.apply(Event::Listed(Ok(vaults)));
+    view
+}
+
+fn finished(
+    name: &str,
+    action: Action,
+    result: Result<(), Error>,
+    vaults: Vec<VaultStatus>,
+) -> Event {
+    Event::Finished {
+        name: name.to_owned(),
+        action,
+        result,
+        vaults: Ok(vaults),
+    }
+}
+
+fn line(view: &ViewState) -> String {
+    view.box_line(&view.vaults()[0])
+}
+
+fn prompt(view: &ViewState) -> &Prompt {
+    match view.overlay() {
+        Some(Overlay::Prompt(prompt)) => prompt,
+        _ => panic!("no prompt is open"),
+    }
+}
+
+fn form(view: &mut ViewState) -> &mut CreateForm {
+    match view.overlay_mut() {
+        Some(Overlay::Create(form)) => form,
+        _ => panic!("the new vault dialog is not open"),
+    }
+}
+
+fn type_password(view: &mut ViewState, text: &str) {
+    let Some(Overlay::Prompt(prompt)) = view.overlay_mut() else {
+        panic!("no prompt is open");
+    };
+    prompt
+        .password
+        .as_mut()
+        .expect("asks a password")
+        .insert(text, 0);
+}
+
+/// Opens the dialog for the first vault and types a password.
+fn typed(view: &mut ViewState) {
+    let name = view.vaults()[0].name.clone();
+    assert!(view.click_box(&name).is_none());
+    type_password(view, "dummy");
+}
+
+/// Fills in the new vault dialog for a vault named `name`.
+fn filled(view: &mut ViewState, name: &str) {
+    view.open_create(PathBuf::from("C:\\vaults"), vec!['R']);
+    let form = form(view);
+    form.name = name.to_owned();
+    form.password.insert("dummy", 0);
+    form.repeat.insert("dummy", 0);
+}
+
+#[test]
+fn headline_counts_open_vaults() {
+    assert_eq!(ViewState::default().headline(), "");
+    assert_eq!(showing(vec![]).headline(), "NO VAULTS");
+    let view = showing(vec![vault("a", State::Off), vault("b", State::Off)]);
+    assert_eq!(view.headline(), "ALL LOCKED");
+    assert_eq!(view.status_line(), Note::plain("2 vaults"));
+    let view = showing(vec![vault("a", ON), vault("b", State::Off), vault("c", ON)]);
+    assert_eq!(view.headline(), "2 OPEN");
+}
+
+#[test]
+fn headline_never_claims_locked_when_the_state_is_unknown() {
+    let error = Error::new(ErrorKind::ServiceUnavailable, "no service");
+    let mut view = showing(vec![vault("a", State::Unknown(error.clone()))]);
+    assert_eq!(view.headline(), "STATE UNKNOWN");
+    assert_eq!(view.status_line(), Note::error("no service"));
+    assert!(matches!(view.click_box("a"), Some(Command::Refresh)));
+
+    view.apply(Event::Listed(Err(error)));
+    assert_eq!(view.headline(), "LIST UNREADABLE");
+    assert!(!view.has_no_vaults());
+}
+
+#[test]
+fn box_line_shows_state_drive_and_size() {
+    let on_drive = |state| VaultStatus {
+        drive: Some('R'),
+        ..vault("a", state)
+    };
+    assert_eq!(line(&showing(vec![vault("a", ON)])), "ON · 8 GB");
+    assert_eq!(line(&showing(vec![on_drive(ON)])), "ON · R: · 8 GB");
+    assert_eq!(line(&showing(vec![on_drive(State::Off)])), "LOCKED · 8 GB");
+}
+
+#[test]
+fn turning_on_goes_through_the_password_dialog() {
+    let mut view = showing(vec![vault("a", State::Off)]);
+    typed(&mut view);
+    assert_eq!(prompt(&view).vault, "a");
+
+    let Some(Command::TurnOn { name, password }) = view.confirm() else {
+        panic!("confirm should turn the vault on");
+    };
+    assert_eq!((name.as_str(), password.as_str()), ("a", "dummy"));
+    assert!(view.overlay().is_none());
+    assert_eq!(line(&view), "TURNING ON");
+    assert!(view.click_box("a").is_none());
+    assert!(
+        view.overlay().is_none(),
+        "clicks while switching do nothing"
+    );
+
+    view.apply(finished("a", Action::TurnOn, Ok(()), vec![vault("a", ON)]));
+    assert_eq!(view.headline(), "1 OPEN");
+    assert_eq!(view.status_line(), Note::plain("a is on"));
+}
+
+#[test]
+fn turning_off_needs_no_dialog() {
+    let mut view = showing(vec![vault("a", ON)]);
+    assert!(matches!(view.click_box("a"), Some(Command::TurnOff { name }) if name == "a"));
+    assert_eq!(line(&view), "TURNING OFF");
+    assert!(view.click_box("a").is_none());
+
+    view.apply(finished(
+        "a",
+        Action::TurnOff,
+        Ok(()),
+        vec![vault("a", State::Off)],
+    ));
+    assert_eq!(line(&view), "LOCKED · 8 GB");
+    assert_eq!(view.status_line(), Note::plain("a is off"));
+}
+
+#[test]
+fn a_refresh_does_not_end_a_switch() {
+    let mut view = showing(vec![vault("a", ON)]);
+    view.click_box("a");
+    view.apply(Event::Listed(Ok(vec![vault("a", ON)])));
+    assert_eq!(line(&view), "TURNING OFF");
+}
+
+#[test]
+fn a_failed_turn_on_returns_to_the_dialog() {
+    let mut view = showing(vec![vault("a", State::Off)]);
+    typed(&mut view);
+    view.confirm();
+    let wrong = Error::new(ErrorKind::WrongPassword, "wrong password");
+    view.apply(finished(
+        "a",
+        Action::TurnOn,
+        Err(wrong),
+        vec![vault("a", State::Off)],
+    ));
+    assert_eq!(prompt(&view).error.as_deref(), Some("wrong password"));
+    assert!(
+        prompt(&view)
+            .password
+            .as_ref()
+            .is_some_and(Password::is_empty)
+    );
+}
+
+#[test]
+fn a_failure_does_not_replace_another_vaults_dialog() {
+    let both = || vec![vault("a", State::Off), vault("b", State::Off)];
+    let mut view = showing(both());
+    typed(&mut view);
+    view.confirm();
+    view.click_box("b");
+    type_password(&mut view, "other");
+    view.apply(finished(
+        "a",
+        Action::TurnOn,
+        Err(Error::other("failed")),
+        both(),
+    ));
+    assert_eq!(prompt(&view).vault, "b");
+    assert_eq!(view.status_line(), Note::error("a: failed"));
+}
+
+#[test]
+fn deleting_needs_a_password() {
+    let mut view = showing(vec![vault("a", State::Off)]);
+    view.toggle_menu("a");
+    view.open_delete("a");
+    assert!(view.menu().is_none());
+    assert!(view.confirm().is_none());
+    assert_eq!(prompt(&view).error.as_deref(), Some("Enter the password."));
+
+    type_password(&mut view, "dummy");
+    let Some(Command::Delete { name, password }) = view.confirm() else {
+        panic!("confirm should delete the vault");
+    };
+    assert_eq!(name, "a");
+    assert_eq!(password.as_ref().map(|p| p.as_str()), Some("dummy"));
+    assert_eq!(line(&view), "DELETING");
+
+    view.apply(finished("a", Action::Delete, Ok(()), vec![]));
+    assert_eq!(view.headline(), "NO VAULTS");
+    assert_eq!(view.status_line(), Note::plain("a deleted"));
+}
+
+#[test]
+fn a_failed_delete_returns_to_the_dialog() {
+    let mut view = showing(vec![vault("a", ON)]);
+    view.open_delete("a");
+    type_password(&mut view, "typo");
+    view.confirm();
+    view.apply(finished(
+        "a",
+        Action::Delete,
+        Err(Error::new(ErrorKind::WrongPassword, "wrong password")),
+        vec![vault("a", State::Off)],
+    ));
+    assert_eq!(prompt(&view).action, Action::Delete);
+    assert_eq!(prompt(&view).error.as_deref(), Some("wrong password"));
+}
+
+#[test]
+fn a_vault_without_a_file_is_deleted_without_a_password() {
+    let mut view = showing(vec![missing("a")]);
+    view.open_delete("a");
+    assert!(prompt(&view).password.is_none());
+    assert!(matches!(
+        view.confirm(),
+        Some(Command::Delete { password: None, .. })
+    ));
+}
+
+#[test]
+fn a_missing_file_is_reported_instead_of_asking_for_a_password() {
+    let mut view = showing(vec![missing("a")]);
+    assert_eq!(line(&view), "FILE MISSING");
+    assert!(view.click_box("a").is_none());
+    assert!(view.overlay().is_none());
+    assert!(view.status_line().is_error);
+}
+
+#[test]
+fn an_empty_password_is_not_submitted() {
+    let mut view = showing(vec![vault("a", State::Off)]);
+    view.click_box("a");
+    assert!(view.confirm().is_none());
+    assert!(prompt(&view).error.is_some());
+}
+
+#[test]
+fn a_click_with_a_dropdown_open_only_closes_it() {
+    let mut view = showing(vec![vault("a", ON), vault("b", State::Off)]);
+    view.toggle_menu("a");
+    assert_eq!(view.menu(), Some("a"));
+    view.toggle_menu("b");
+    assert_eq!(view.menu(), Some("b"));
+    view.toggle_menu("b");
+    assert!(view.menu().is_none());
+
+    view.toggle_menu("b");
+    assert!(view.click_box("a").is_none());
+    assert!(view.menu().is_none());
+    assert_eq!(line(&view), "ON · 8 GB");
+}
+
+#[test]
+fn creating_leaves_the_other_vaults_usable() {
+    let mut view = showing(vec![vault("a", ON)]);
+    filled(&mut view, "new");
+    let Some(Command::Create { new, .. }) = view.confirm() else {
+        panic!("confirm should create the vault");
+    };
+    assert_eq!(new.name, "new");
+    assert!(view.overlay().is_none());
+    assert!(view.creating().is_some());
+    assert!(view.status_line().text.starts_with("Creating new."));
+    assert!(matches!(view.click_box("a"), Some(Command::TurnOff { .. })));
+    assert!(!view.may_close());
+
+    view.open_create(PathBuf::from("C:\\vaults"), vec!['R']);
+    assert!(view.overlay().is_none(), "one vault at a time");
+
+    view.apply(finished(
+        "new",
+        Action::Create,
+        Ok(()),
+        vec![vault("a", State::Off), vault("new", State::Off)],
+    ));
+    assert!(view.creating().is_none());
+    assert_eq!(view.status_line(), Note::plain("new created"));
+    assert!(view.may_close());
+}
+
+#[test]
+fn a_failed_creation_returns_to_the_filled_dialog() {
+    let mut view = showing(vec![]);
+    filled(&mut view, "new");
+    view.confirm();
+    view.apply(finished(
+        "new",
+        Action::Create,
+        Err(Error::other("disk full")),
+        vec![],
+    ));
+    let form = form(&mut view);
+    assert_eq!(form.name, "new");
+    assert_eq!(form.error.as_deref(), Some("disk full"));
+    assert!(form.password.is_empty() && form.repeat.is_empty());
+}
+
+#[test]
+fn a_taken_name_stays_in_the_dialog() {
+    let mut view = showing(vec![vault("a", State::Off)]);
+    filled(&mut view, "A");
+    assert!(view.confirm().is_none());
+    assert_eq!(
+        form(&mut view).error.as_deref(),
+        Some("That name is taken.")
+    );
+}
+
+#[test]
+fn formats_sizes() {
+    assert_eq!(format_size(1 << 30), "1 GB");
+    assert_eq!(format_size(256 << 20), "256 MB");
+    assert_eq!(format_size(3 << 29), "1.5 GB");
+    assert_eq!(format_size(2 << 40), "2 TB");
+    assert_eq!(format_size(512), "0.5 KB");
+}

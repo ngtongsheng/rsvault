@@ -97,6 +97,11 @@ pub fn off(name: &str, close_explorer: bool) -> Result<OffResult, Error> {
     })
 }
 
+/// Shows an on vault's folder or drive in Explorer.
+pub fn open_folder(name: &str) -> Result<(), Error> {
+    Ok(explorer::open(&explorer_path(&super::vault(name)?))?)
+}
+
 /// Names of the vaults that are on.
 pub fn on_vault_names() -> Result<Vec<String>, Error> {
     Ok(on_vaults()?.into_iter().map(|vault| vault.name).collect())

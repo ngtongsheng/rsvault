@@ -11,7 +11,8 @@ pub const HEIGHT: f32 = 40.0;
 const BUTTON_WIDTH: f32 = 34.0;
 const EDGE: f32 = 6.0;
 
-pub fn show(ui: &Ui) {
+/// Returns true when the info icon was clicked.
+pub fn show(ui: &Ui) -> bool {
     let bar = Rect::from_min_size(ui.max_rect().min, vec2(ui.max_rect().width(), HEIGHT));
     // Not `Sense::drag()`: that also takes keyboard focus. Buttons added later lie on top.
     let drag = ui.interact(bar, Id::unique("title-bar"), Sense::DRAG);
@@ -48,6 +49,7 @@ pub fn show(ui: &Ui) {
     if close.clicked() {
         ui.ctx().send_viewport_cmd(ViewportCommand::Close);
     }
+    about.clicked()
 }
 
 fn hover_color(response: &Response, hovered: Color32) -> Color32 {

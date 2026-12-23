@@ -1,7 +1,7 @@
 //! Creating a vault: the checks that need no password, then the vault file and its registry entry.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use zeroize::Zeroizing;
@@ -9,7 +9,7 @@ use zeroize::Zeroizing;
 use super::default_folder;
 use crate::block::BLOCK_SIZE;
 use crate::mount;
-use crate::registry::{Registry, VaultEntry};
+use crate::registry::{self, Registry, VaultEntry};
 use crate::vault::{self, Fill, KdfParams};
 use crate::{Error, ErrorKind};
 
@@ -27,7 +27,7 @@ pub struct NewVault {
 pub struct CreatePlan {
     entry: VaultEntry,
     size: u64,
-    registry: Registry,
+    registry_dir: PathBuf,
 }
 
 #[derive(Serialize)]
@@ -56,8 +56,8 @@ pub fn check_create(new: NewVault) -> Result<CreatePlan, Error> {
         name,
         drive,
     };
-    let mut registry = Registry::load()?;
-    registry.add(entry.clone())?;
+    let registry_dir = registry::app_dir()?;
+    Registry::load_from(&registry_dir)?.add(entry.clone())?;
     if entry.file.exists() {
         return Err(Error::new(
             ErrorKind::Conflict,
@@ -68,7 +68,7 @@ pub fn check_create(new: NewVault) -> Result<CreatePlan, Error> {
     Ok(CreatePlan {
         entry,
         size,
-        registry,
+        registry_dir,
     })
 }
 
@@ -94,7 +94,7 @@ impl CreatePlan {
         let Self {
             entry,
             size,
-            registry,
+            registry_dir,
         } = self;
         vault::create(
             &entry.file,
@@ -103,9 +103,9 @@ impl CreatePlan {
             KdfParams::default(),
             fill,
         )?;
-        if let Err(e) = registry.save() {
+        if let Err(e) = register(&registry_dir, entry.clone()) {
             fs::remove_file(&entry.file)?;
-            return Err(e.into());
+            return Err(e);
         }
         Ok(CreateResult {
             name: entry.name,
@@ -114,5 +114,43 @@ impl CreatePlan {
             drive: entry.drive,
             size_bytes: size,
         })
+    }
+}
+
+/// Reads the registry again: filling takes long, and other vaults may have come or gone meanwhile.
+fn register(registry_dir: &Path, entry: VaultEntry) -> Result<(), Error> {
+    let mut registry = Registry::load_from(registry_dir)?;
+    registry.add(entry)?;
+    Ok(registry.save()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_what_changed_in_the_registry_while_the_file_was_written() {
+        let dir = std::env::temp_dir().join(format!("rsvault-create-{}", std::process::id()));
+        let entry = |name: &str| VaultEntry {
+            name: name.to_owned(),
+            file: dir.join(format!("{name}.rsv")),
+            mount: dir.join(name),
+            drive: None,
+        };
+        fs::create_dir_all(&dir).unwrap();
+        let plan = CreatePlan {
+            entry: entry("new"),
+            size: 8 << 20,
+            registry_dir: dir.clone(),
+        };
+        register(&dir, entry("meanwhile")).unwrap();
+
+        plan.create(Zeroizing::new("dummy".to_owned()), Fill::Sparse)
+            .unwrap();
+
+        let registry = Registry::load_from(&dir).unwrap();
+        let names: Vec<&str> = registry.vaults.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, ["meanwhile", "new"]);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

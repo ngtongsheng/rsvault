@@ -1,16 +1,19 @@
 //! Connects the window's parts: worker events into the view state, clicks into worker commands.
 
-use eframe::egui;
+use eframe::egui::{self, ViewportCommand};
+use rsvault::ops;
 
-use crate::state::ViewState;
-use crate::turn_on_dialog::Choice;
+use crate::dialog::{self, Choice};
+use crate::main_screen::{self, Click};
+use crate::state::{Overlay, ViewState};
 use crate::worker::{Command, Worker};
-use crate::{main_screen, theme, title_bar, turn_on_dialog};
+use crate::{about_screen, create_dialog, drive_letters, prompt_dialog, theme, title_bar};
 
 pub struct VaultApp {
     state: ViewState,
     worker: Worker,
     was_focused: bool,
+    had_dialog: bool,
 }
 
 impl VaultApp {
@@ -22,6 +25,7 @@ impl VaultApp {
             state: ViewState::default(),
             worker,
             was_focused: true,
+            had_dialog: false,
         }
     }
 
@@ -34,37 +38,106 @@ impl VaultApp {
         self.was_focused = focused;
     }
 
-    fn show_dialog(&mut self, ui: &mut egui::Ui) {
-        let choice = turn_on_dialog::show(ui, &mut self.state);
+    fn keep_open_while_creating(&mut self, ctx: &egui::Context) {
+        let closing = ctx.input(|input| input.viewport().close_requested());
+        if closing && !self.state.may_close() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
+    }
+
+    fn handle(&mut self, click: Click) {
+        match click {
+            Click::Vault(name) => {
+                if let Some(command) = self.state.click_box(&name) {
+                    self.worker.send(command);
+                }
+            }
+            Click::Menu(name) => self.state.toggle_menu(&name),
+            Click::DismissMenu => self.state.close_menu(),
+            Click::OpenFolder(name) => {
+                let opened = ops::open_folder(&name);
+                self.state.folder_opened(&name, opened);
+            }
+            Click::Delete(name) => self.state.open_delete(&name),
+            Click::NewVault => self.new_vault(),
+        }
+    }
+
+    fn new_vault(&mut self) {
+        match ops::default_folder() {
+            Ok(folder) => {
+                let used = self.state.vault_letters();
+                let free = drive_letters::free(drive_letters::is_present, &used);
+                self.state.open_create(folder, free);
+            }
+            Err(e) => self.state.fail(&e),
+        }
+    }
+
+    fn show_dialog(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
+        let choice = match self.state.overlay_mut() {
+            Some(Overlay::Prompt(prompt)) => prompt_dialog::show(ui, prompt),
+            Some(Overlay::Create(form)) => create_dialog::show(ui, form),
+            Some(Overlay::About) | None => None,
+        };
         match choice {
-            Some(Choice::TurnOn) => {
-                if let Some(command) = self.state.submit() {
+            Some(Choice::Confirm) => {
+                if let Some(command) = self.state.confirm() {
                     self.worker.send(command);
                 }
             }
             Some(Choice::Cancel) => self.state.cancel(),
+            Some(Choice::Browse) => self.pick_folder(frame),
             None => {}
+        }
+    }
+
+    /// The Windows folder picker, on top of this window until the user is done with it.
+    fn pick_folder(&mut self, frame: &eframe::Frame) {
+        let Some(Overlay::Create(form)) = self.state.overlay_mut() else {
+            return;
+        };
+        // The default folder does not exist before the first vault, and the picker ignores a missing one.
+        let start = form.folder.ancestors().find(|folder| folder.is_dir());
+        let mut picker = rfd::FileDialog::new().set_parent(frame);
+        if let Some(start) = start {
+            picker = picker.set_directory(start);
+        }
+        let picked = picker.pick_folder();
+        if let Some(folder) = picked {
+            form.folder = folder;
         }
     }
 }
 
 impl eframe::App for VaultApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         while let Some(event) = self.worker.next_event() {
             self.state.apply(event);
         }
         self.refresh_on_focus(ui.ctx());
+        self.keep_open_while_creating(ui.ctx());
 
         ui.painter().rect_filled(ui.max_rect(), 0.0, theme::WHITE);
-        title_bar::show(ui);
-        if let Some(name) = main_screen::show(ui, &self.state)
-            && let Some(command) = self.state.click_box(&name)
-        {
-            self.worker.send(command);
+        if title_bar::show(ui) {
+            self.state.open_about();
         }
-        if self.state.dialog().is_some() {
-            self.show_dialog(ui);
+        if matches!(self.state.overlay(), Some(Overlay::About)) {
+            if about_screen::show(ui) {
+                self.state.cancel();
+            }
+        } else {
+            if let Some(click) = main_screen::show(ui, &self.state) {
+                self.handle(click);
+            }
+            self.show_dialog(ui, frame);
         }
+
+        let has_dialog = self.state.has_dialog();
+        if self.had_dialog && !has_dialog {
+            dialog::forget_inputs(ui.ctx());
+        }
+        self.had_dialog = has_dialog;
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

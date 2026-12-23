@@ -1,12 +1,14 @@
 //! What the window shows and how clicks and finished work change it. Knows nothing about drawing.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use rsvault::Error;
 use rsvault::ops::{State, VaultStatus};
 
+use crate::create_form::CreateForm;
 use crate::password::Password;
-use crate::worker::{Command, Event, Switch};
+use crate::worker::{Action, Command, Event};
 
 #[derive(Default)]
 enum List {
@@ -16,10 +18,21 @@ enum List {
     Failed(String),
 }
 
-/// The open "Turn on" dialog.
-pub struct TurnOnDialog {
+/// A dialog that asks to go ahead with one vault.
+pub struct Prompt {
+    /// [`Action::TurnOn`] or [`Action::Delete`].
+    pub action: Action,
     pub vault: String,
+    /// `None` when there is no file left to check a password against.
+    pub password: Option<Password>,
     pub error: Option<String>,
+}
+
+/// What lies on top of the box grid.
+pub enum Overlay {
+    Prompt(Prompt),
+    Create(CreateForm),
+    About,
 }
 
 /// One line of feedback under the headline.
@@ -48,10 +61,13 @@ impl Note {
 #[derive(Default)]
 pub struct ViewState {
     list: List,
-    /// Vaults being switched; clicks on them are ignored.
-    switching: BTreeMap<String, Switch>,
-    dialog: Option<TurnOnDialog>,
-    pub password: Password,
+    /// Vaults being worked on; clicks on them are ignored.
+    busy: BTreeMap<String, Action>,
+    overlay: Option<Overlay>,
+    /// The vault whose `···` dropdown is open.
+    menu: Option<String>,
+    /// The form of the vault being created, kept to return to when that fails.
+    creating: Option<CreateForm>,
     note: Option<Note>,
 }
 
@@ -67,8 +83,25 @@ impl ViewState {
         matches!(&self.list, List::Loaded(vaults) if vaults.is_empty())
     }
 
-    pub fn dialog(&self) -> Option<&TurnOnDialog> {
-        self.dialog.as_ref()
+    pub fn overlay(&self) -> Option<&Overlay> {
+        self.overlay.as_ref()
+    }
+
+    pub fn overlay_mut(&mut self) -> Option<&mut Overlay> {
+        self.overlay.as_mut()
+    }
+
+    pub fn has_dialog(&self) -> bool {
+        matches!(self.overlay, Some(Overlay::Prompt(_) | Overlay::Create(_)))
+    }
+
+    pub fn menu(&self) -> Option<&str> {
+        self.menu.as_deref()
+    }
+
+    /// The vault being created; it is not in the list yet.
+    pub fn creating(&self) -> Option<&CreateForm> {
+        self.creating.as_ref()
     }
 
     pub fn headline(&self) -> String {
@@ -96,6 +129,10 @@ impl ViewState {
                 is_error: note.is_error,
             };
         }
+        if let Some(form) = &self.creating {
+            let name = form.vault_name();
+            return Note::plain(format!("Creating {name}. This can take a while."));
+        }
         if let Some(reason) = self.unknown_reason() {
             return Note::error(reason);
         }
@@ -109,10 +146,11 @@ impl ViewState {
 
     /// The second line of a vault's box.
     pub fn box_line(&self, vault: &VaultStatus) -> String {
-        match self.switching.get(&vault.name) {
-            Some(Switch::On) => return "TURNING ON".to_owned(),
-            Some(Switch::Off) => return "TURNING OFF".to_owned(),
-            None => {}
+        match self.busy.get(&vault.name) {
+            Some(Action::TurnOn) => return "TURNING ON".to_owned(),
+            Some(Action::TurnOff) => return "TURNING OFF".to_owned(),
+            Some(Action::Delete) => return "DELETING".to_owned(),
+            Some(Action::Create) | None => {}
         }
         if vault.file_missing {
             return "FILE MISSING".to_owned();
@@ -129,9 +167,13 @@ impl ViewState {
         parts.join(" · ")
     }
 
-    /// An off vault asks for its password; an on vault turns off.
+    pub fn is_busy(&self, name: &str) -> bool {
+        self.busy.contains_key(name)
+    }
+
+    /// An off vault asks for its password; an on vault turns off. With a dropdown open the click only closes it.
     pub fn click_box(&mut self, name: &str) -> Option<Command> {
-        if self.dialog.is_some() || self.switching.contains_key(name) {
+        if self.menu.take().is_some() || self.overlay.is_some() || self.is_busy(name) {
             return None;
         }
         let vault = self.vaults().iter().find(|vault| vault.name == name)?;
@@ -139,7 +181,7 @@ impl ViewState {
         match vault.state {
             State::On { .. } => {
                 self.note = None;
-                self.switching.insert(name.to_owned(), Switch::Off);
+                self.busy.insert(name.to_owned(), Action::TurnOff);
                 Some(Command::TurnOff {
                     name: name.to_owned(),
                 })
@@ -150,7 +192,7 @@ impl ViewState {
             }
             State::Off => {
                 self.note = None;
-                self.open_dialog(name.to_owned(), None);
+                self.open_prompt(Action::TurnOn, name.to_owned(), None);
                 None
             }
             State::Unknown(_) => {
@@ -160,57 +202,182 @@ impl ViewState {
         }
     }
 
-    /// The dialog's action. The dialog closes and the box shows the progress.
-    pub fn submit(&mut self) -> Option<Command> {
-        let dialog = self.dialog.as_mut()?;
-        if self.password.is_empty() {
-            dialog.error = Some("Enter the password.".to_owned());
-            return None;
+    pub fn toggle_menu(&mut self, name: &str) {
+        let was_open = self.menu.take().is_some_and(|open| open == name);
+        if !was_open && !self.is_busy(name) {
+            self.menu = Some(name.to_owned());
         }
-        let name = self.dialog.take()?.vault;
-        self.switching.insert(name.clone(), Switch::On);
-        Some(Command::TurnOn {
-            name,
-            password: self.password.take(),
-        })
     }
 
+    pub fn close_menu(&mut self) {
+        self.menu = None;
+    }
+
+    pub fn open_delete(&mut self, name: &str) {
+        self.menu = None;
+        self.note = None;
+        self.open_prompt(Action::Delete, name.to_owned(), None);
+    }
+
+    pub fn open_about(&mut self) {
+        self.menu = None;
+        self.overlay = Some(Overlay::About);
+    }
+
+    /// Opens the "New vault" dialog. One vault is created at a time.
+    pub fn open_create(&mut self, folder: PathBuf, free_letters: Vec<char>) {
+        self.menu = None;
+        if let Some(form) = &self.creating {
+            let name = form.vault_name();
+            self.note = Some(Note::plain(format!("Wait until {name} is created.")));
+            return;
+        }
+        self.note = None;
+        self.overlay = Some(Overlay::Create(CreateForm::new(folder, free_letters)));
+    }
+
+    /// The letters that vaults will take when they are on.
+    pub fn vault_letters(&self) -> Vec<char> {
+        self.vaults()
+            .iter()
+            .filter_map(|vault| vault.drive)
+            .collect()
+    }
+
+    /// The dialog's action. The dialog closes and the box shows the progress.
+    pub fn confirm(&mut self) -> Option<Command> {
+        match self.overlay.take()? {
+            Overlay::Prompt(prompt) => self.confirm_prompt(prompt),
+            Overlay::Create(form) => self.confirm_create(form),
+            Overlay::About => None,
+        }
+    }
+
+    fn confirm_prompt(&mut self, mut prompt: Prompt) -> Option<Command> {
+        if prompt.password.as_ref().is_some_and(Password::is_empty) {
+            prompt.error = Some("Enter the password.".to_owned());
+            self.overlay = Some(Overlay::Prompt(prompt));
+            return None;
+        }
+        let name = prompt.vault;
+        let password = prompt.password.map(|mut password| password.take());
+        self.busy.insert(name.clone(), prompt.action);
+        self.note = None;
+        match prompt.action {
+            Action::Delete => Some(Command::Delete { name, password }),
+            _ => password.map(|password| Command::TurnOn { name, password }),
+        }
+    }
+
+    fn confirm_create(&mut self, mut form: CreateForm) -> Option<Command> {
+        let taken: Vec<&str> = self.vaults().iter().map(|vault| &*vault.name).collect();
+        match form.request(&taken) {
+            Ok((new, password)) => {
+                self.busy.insert(new.name.clone(), Action::Create);
+                self.note = None;
+                form.error = None;
+                self.creating = Some(form);
+                Some(Command::Create { new, password })
+            }
+            Err(why) => {
+                form.error = Some(why);
+                self.overlay = Some(Overlay::Create(form));
+                None
+            }
+        }
+    }
+
+    /// Closes the dialog or screen on top, dropping what was typed.
     pub fn cancel(&mut self) {
-        self.dialog = None;
-        self.password.wipe();
+        self.overlay = None;
+    }
+
+    /// False while a vault file is being written: closing would leave half a file behind.
+    pub fn may_close(&mut self) -> bool {
+        let Some(form) = &self.creating else {
+            return true;
+        };
+        let name = form.vault_name();
+        self.note = Some(Note::error(format!(
+            "Still creating {name}. Close when it is done."
+        )));
+        false
+    }
+
+    pub fn folder_opened(&mut self, name: &str, result: Result<(), Error>) {
+        self.menu = None;
+        self.note = Some(match result {
+            Ok(()) => Note::plain(format!("{name} opened in Explorer")),
+            Err(e) => Note::error(format!("{name}: {}", e.message)),
+        });
+    }
+
+    pub fn fail(&mut self, error: &Error) {
+        self.note = Some(Note::error(&*error.message));
     }
 
     pub fn apply(&mut self, event: Event) {
         match event {
             Event::Listed(vaults) => self.set_list(vaults),
-            Event::Switched {
+            Event::Finished {
                 name,
-                switch,
+                action,
                 result,
                 vaults,
             } => {
-                self.switching.remove(&name);
+                self.busy.remove(&name);
                 self.set_list(vaults);
-                self.report(name, switch, result);
+                self.report(name, action, result);
             }
         }
     }
 
-    fn report(&mut self, name: String, switch: Switch, result: Result<(), Error>) {
-        match (switch, result) {
-            (Switch::On, Ok(())) => self.note = Some(Note::plain(format!("{name} is on"))),
-            (Switch::Off, Ok(())) => self.note = Some(Note::plain(format!("{name} is off"))),
-            // Back to the dialog to try again, unless the user has moved on to another vault.
-            (Switch::On, Err(e)) if self.dialog.is_none() => {
-                self.open_dialog(name, Some(e.message));
+    fn report(&mut self, name: String, action: Action, result: Result<(), Error>) {
+        let form = match action {
+            Action::Create => self.creating.take(),
+            _ => None,
+        };
+        let Err(error) = result else {
+            let done = match action {
+                Action::TurnOn => "is on",
+                Action::TurnOff => "is off",
+                Action::Delete => "deleted",
+                Action::Create => "created",
+            };
+            self.note = Some(Note::plain(format!("{name} {done}")));
+            return;
+        };
+        // Back to the dialog to try again, unless the user has moved on to something else.
+        if self.overlay.is_none() {
+            match (action, form) {
+                (Action::TurnOn | Action::Delete, _) => {
+                    self.note = None;
+                    self.open_prompt(action, name, Some(error.message));
+                    return;
+                }
+                (Action::Create, Some(mut form)) => {
+                    self.note = None;
+                    form.error = Some(error.message);
+                    self.overlay = Some(Overlay::Create(form));
+                    return;
+                }
+                _ => {}
             }
-            (_, Err(e)) => self.note = Some(Note::error(format!("{name}: {}", e.message))),
         }
+        self.note = Some(Note::error(format!("{name}: {}", error.message)));
     }
 
-    fn open_dialog(&mut self, vault: String, error: Option<String>) {
-        self.password.wipe();
-        self.dialog = Some(TurnOnDialog { vault, error });
+    fn open_prompt(&mut self, action: Action, vault: String, error: Option<String>) {
+        let file_missing = self
+            .vaults()
+            .iter()
+            .any(|listed| listed.name == vault && listed.file_missing);
+        self.overlay = Some(Overlay::Prompt(Prompt {
+            action,
+            vault,
+            password: (!file_missing).then(Password::default),
+            error,
+        }));
     }
 
     fn set_list(&mut self, vaults: Result<Vec<VaultStatus>, Error>) {
@@ -246,196 +413,4 @@ fn format_size(bytes: u64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use rsvault::ErrorKind;
-
-    const ON: State = State::On { free_bytes: None };
-
-    fn vault(name: &str, state: State) -> VaultStatus {
-        VaultStatus {
-            name: name.to_owned(),
-            file: format!("C:\\vaults\\{name}.rsv").into(),
-            file_missing: false,
-            size_bytes: Some(8 << 30),
-            drive: None,
-            access_path: format!("C:\\vaults\\{name}\\"),
-            state,
-        }
-    }
-
-    fn showing(vaults: Vec<VaultStatus>) -> ViewState {
-        let mut view = ViewState::default();
-        view.apply(Event::Listed(Ok(vaults)));
-        view
-    }
-
-    fn switched(name: &str, switch: Switch, result: Result<(), Error>, state: State) -> Event {
-        Event::Switched {
-            name: name.to_owned(),
-            switch,
-            result,
-            vaults: Ok(vec![vault(name, state)]),
-        }
-    }
-
-    fn line(view: &ViewState) -> String {
-        view.box_line(&view.vaults()[0])
-    }
-
-    /// Opens the dialog for the first vault and types a password.
-    fn typed(view: &mut ViewState) {
-        let name = view.vaults()[0].name.clone();
-        assert!(view.click_box(&name).is_none());
-        view.password.insert("dummy", 0);
-    }
-
-    #[test]
-    fn headline_counts_open_vaults() {
-        assert_eq!(ViewState::default().headline(), "");
-        assert_eq!(showing(vec![]).headline(), "NO VAULTS");
-        let view = showing(vec![vault("a", State::Off), vault("b", State::Off)]);
-        assert_eq!(view.headline(), "ALL LOCKED");
-        assert_eq!(view.status_line(), Note::plain("2 vaults"));
-        let view = showing(vec![vault("a", ON), vault("b", State::Off), vault("c", ON)]);
-        assert_eq!(view.headline(), "2 OPEN");
-    }
-
-    #[test]
-    fn headline_never_claims_locked_when_the_state_is_unknown() {
-        let error = Error::new(ErrorKind::ServiceUnavailable, "no service");
-        let mut view = showing(vec![vault("a", State::Unknown(error.clone()))]);
-        assert_eq!(view.headline(), "STATE UNKNOWN");
-        assert_eq!(view.status_line(), Note::error("no service"));
-        assert!(matches!(view.click_box("a"), Some(Command::Refresh)));
-
-        view.apply(Event::Listed(Err(error)));
-        assert_eq!(view.headline(), "LIST UNREADABLE");
-        assert!(!view.has_no_vaults());
-    }
-
-    #[test]
-    fn box_line_shows_state_drive_and_size() {
-        let on_drive = |state| VaultStatus {
-            drive: Some('R'),
-            ..vault("a", state)
-        };
-        assert_eq!(line(&showing(vec![vault("a", ON)])), "ON · 8 GB");
-        assert_eq!(line(&showing(vec![on_drive(ON)])), "ON · R: · 8 GB");
-        assert_eq!(line(&showing(vec![on_drive(State::Off)])), "LOCKED · 8 GB");
-    }
-
-    #[test]
-    fn turning_on_goes_through_the_password_dialog() {
-        let mut view = showing(vec![vault("a", State::Off)]);
-        typed(&mut view);
-        assert_eq!(view.dialog().map(|dialog| dialog.vault.as_str()), Some("a"));
-
-        let Some(Command::TurnOn { name, password }) = view.submit() else {
-            panic!("submit should turn the vault on");
-        };
-        assert_eq!((name.as_str(), password.as_str()), ("a", "dummy"));
-        assert!(view.dialog().is_none());
-        assert_eq!(line(&view), "TURNING ON");
-        assert!(view.click_box("a").is_none());
-        assert!(view.dialog().is_none(), "clicks while switching do nothing");
-
-        view.apply(switched("a", Switch::On, Ok(()), ON));
-        assert_eq!(view.headline(), "1 OPEN");
-        assert_eq!(view.status_line(), Note::plain("a is on"));
-    }
-
-    #[test]
-    fn turning_off_needs_no_dialog() {
-        let mut view = showing(vec![vault("a", ON)]);
-        assert!(matches!(view.click_box("a"), Some(Command::TurnOff { name }) if name == "a"));
-        assert_eq!(line(&view), "TURNING OFF");
-        assert!(view.click_box("a").is_none());
-
-        view.apply(switched("a", Switch::Off, Ok(()), State::Off));
-        assert_eq!(line(&view), "LOCKED · 8 GB");
-        assert_eq!(view.status_line(), Note::plain("a is off"));
-    }
-
-    #[test]
-    fn a_refresh_does_not_end_a_switch() {
-        let mut view = showing(vec![vault("a", ON)]);
-        view.click_box("a");
-        view.apply(Event::Listed(Ok(vec![vault("a", ON)])));
-        assert_eq!(line(&view), "TURNING OFF");
-    }
-
-    #[test]
-    fn a_failed_turn_on_returns_to_the_dialog() {
-        let mut view = showing(vec![vault("a", State::Off)]);
-        typed(&mut view);
-        view.submit();
-        let wrong = Error::new(ErrorKind::WrongPassword, "wrong password");
-        view.apply(switched("a", Switch::On, Err(wrong), State::Off));
-        let dialog = view.dialog().expect("the dialog is open again");
-        assert_eq!(dialog.error.as_deref(), Some("wrong password"));
-        assert!(view.password.is_empty());
-    }
-
-    #[test]
-    fn a_failure_does_not_replace_another_vaults_dialog() {
-        let mut view = showing(vec![vault("a", State::Off), vault("b", State::Off)]);
-        typed(&mut view);
-        view.submit();
-        view.click_box("b");
-        view.password.insert("other", 0);
-        view.apply(Event::Switched {
-            name: "a".to_owned(),
-            switch: Switch::On,
-            result: Err(Error::other("failed")),
-            vaults: Ok(vec![vault("a", State::Off), vault("b", State::Off)]),
-        });
-        assert_eq!(view.dialog().map(|dialog| dialog.vault.as_str()), Some("b"));
-        assert!(!view.password.is_empty());
-        assert_eq!(view.status_line(), Note::error("a: failed"));
-    }
-
-    #[test]
-    fn the_password_buffer_is_empty_after_submit_and_cancel() {
-        let mut view = showing(vec![vault("a", State::Off)]);
-        typed(&mut view);
-        view.submit();
-        assert!(view.password.is_empty());
-
-        let mut view = showing(vec![vault("a", State::Off)]);
-        typed(&mut view);
-        view.cancel();
-        assert!(view.password.is_empty());
-        assert!(view.dialog().is_none());
-    }
-
-    #[test]
-    fn an_empty_password_is_not_submitted() {
-        let mut view = showing(vec![vault("a", State::Off)]);
-        view.click_box("a");
-        assert!(view.submit().is_none());
-        assert!(view.dialog().is_some_and(|dialog| dialog.error.is_some()));
-    }
-
-    #[test]
-    fn a_missing_file_is_reported_instead_of_asking_for_a_password() {
-        let mut view = showing(vec![VaultStatus {
-            file_missing: true,
-            size_bytes: None,
-            ..vault("a", State::Off)
-        }]);
-        assert_eq!(line(&view), "FILE MISSING");
-        assert!(view.click_box("a").is_none());
-        assert!(view.dialog().is_none());
-        assert!(view.status_line().is_error);
-    }
-
-    #[test]
-    fn formats_sizes() {
-        assert_eq!(format_size(1 << 30), "1 GB");
-        assert_eq!(format_size(256 << 20), "256 MB");
-        assert_eq!(format_size(3 << 29), "1.5 GB");
-        assert_eq!(format_size(2 << 40), "2 TB");
-        assert_eq!(format_size(512), "0.5 KB");
-    }
-}
+mod tests;

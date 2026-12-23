@@ -33,6 +33,10 @@ impl Password {
         self.text.is_empty()
     }
 
+    pub fn matches(&self, other: &Self) -> bool {
+        *self.text == *other.text
+    }
+
     /// Inserts `text` before the character at `index` and returns the number of characters inserted: all of them,
     /// or none when the password would get too long.
     pub fn insert(&mut self, text: &str, index: usize) -> usize {

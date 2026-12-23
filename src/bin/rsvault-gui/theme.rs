@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use eframe::egui::epaint::text::{FontData, FontDefinitions, LayoutJob, TextFormat};
+use eframe::egui::epaint::text::{FontData, FontDefinitions, LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{Color32, Context, FontFamily, FontId, Galley, Painter, Pos2, Stroke, Theme};
 
 pub const WHITE: Color32 = Color32::WHITE;
@@ -12,6 +12,7 @@ pub const MUTED: Color32 = Color32::from_rgb(0x55, 0x55, 0x55);
 pub const RED: Color32 = Color32::from_rgb(0xD4, 0x00, 0x00);
 const SELECTION: Color32 = Color32::from_rgb(0xCC, 0xCC, 0xCC);
 
+const REGULAR: &str = "regular";
 const SEMIBOLD: &str = "semibold";
 const EXTRABOLD: &str = "extrabold";
 
@@ -42,6 +43,10 @@ pub const DIALOG_BODY: TextStyle = style(SEMIBOLD, 12.0, 18.0);
 pub const LABEL: TextStyle = style(EXTRABOLD, 10.0, 12.0);
 pub const INPUT: TextStyle = style(SEMIBOLD, 14.0, 18.0);
 pub const ERROR: TextStyle = style(EXTRABOLD, 12.0, 16.0);
+pub const ABOUT_TITLE: TextStyle = style(EXTRABOLD, 56.0, 60.0);
+pub const ABOUT_BODY: TextStyle = style(REGULAR, 15.0, 22.0);
+pub const ABOUT_ROW: TextStyle = style(REGULAR, 12.0, 15.0);
+pub const ABOUT_MADE: TextStyle = style(EXTRABOLD, 18.0, 22.0);
 
 impl TextStyle {
     pub fn font(self) -> FontId {
@@ -56,6 +61,20 @@ impl TextStyle {
         };
         let mut job = LayoutJob::single_section(text.to_uppercase(), format);
         job.wrap.max_width = width;
+        painter.layout_job(job)
+    }
+
+    /// Lays `text` out in upper case on one line, cut with an ellipsis at `width`.
+    pub fn layout_line(
+        self,
+        painter: &Painter,
+        text: &str,
+        color: Color32,
+        width: f32,
+    ) -> Arc<Galley> {
+        let format = TextFormat::simple(self.font(), color);
+        let mut job = LayoutJob::single_section(text.to_uppercase(), format);
+        job.wrap = TextWrapping::truncate_at_width(width);
         painter.layout_job(job)
     }
 
@@ -96,7 +115,11 @@ fn fonts() -> FontDefinitions {
         (
             "inter-regular",
             include_bytes!("../../../assets/fonts/Inter-Regular.ttf"),
-            &[FontFamily::Proportional, FontFamily::Monospace],
+            &[
+                FontFamily::Proportional,
+                FontFamily::Monospace,
+                FontFamily::Name(REGULAR.into()),
+            ],
         ),
         (
             "inter-semibold",

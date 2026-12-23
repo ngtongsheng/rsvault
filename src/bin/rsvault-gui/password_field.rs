@@ -6,10 +6,10 @@ use std::ops::Range;
 
 use eframe::egui::text::CharIndex;
 use eframe::egui::text_edit::TextEditState;
-use eframe::egui::{self, Align2, Frame, Id, Rect, Response, TextBuffer, TextEdit, Ui};
+use eframe::egui::{self, Id, Rect, Response, TextBuffer, TextEdit, Ui};
 
 use crate::password::Password;
-use crate::theme;
+use crate::text_field;
 
 impl TextBuffer for Password {
     fn is_mutable(&self) -> bool {
@@ -38,23 +38,8 @@ impl TextBuffer for Password {
 
 /// Draws the input in `rect`. `label` names it for screen readers.
 pub fn show(ui: &mut Ui, rect: Rect, id: Id, label: &str, password: &mut Password) -> Response {
-    let edit = TextEdit::singleline(password)
-        .id(id)
-        .password(true)
-        .frame(Frame::NONE)
-        .font(theme::INPUT.font())
-        .text_color(theme::BLACK)
-        .align(Align2::LEFT_CENTER)
-        .desired_width(f32::INFINITY);
-    let response = ui.put(rect.shrink2(egui::vec2(10.0, 1.0)), edit);
-    let border = if response.has_focus() {
-        egui::Stroke::new(2.0, theme::BLACK)
-    } else {
-        theme::ink_line()
-    };
-    ui.painter()
-        .rect_stroke(rect, 0.0, border, egui::StrokeKind::Inside);
-    response.accessible_name(label)
+    let edit = TextEdit::singleline(password).password(true);
+    text_field::place(ui, rect, id, label, edit)
 }
 
 /// Drops what egui remembers about the input: cursor and undo history.
@@ -65,6 +50,7 @@ pub fn forget(ctx: &egui::Context, id: Id) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme;
     use eframe::egui::{Context, Event, Key, Modifiers, RawInput, pos2, vec2};
 
     fn frame(ctx: &Context, password: &mut Password, events: Vec<Event>) {

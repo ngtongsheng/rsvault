@@ -14,7 +14,6 @@ use crate::{Error, ErrorKind};
 
 /// A vault that has been turned off and waits for its password.
 pub struct PendingDelete {
-    registry: Registry,
     entry: VaultEntry,
     off_message: Option<String>,
 }
@@ -34,8 +33,7 @@ pub struct DeleteResult {
 
 /// Turns the vault off if it is on. Nothing is deleted yet.
 pub fn begin_delete(name: &str) -> Result<PendingDelete, Error> {
-    let registry = Registry::load()?;
-    let entry = registry.get(name)?.clone();
+    let entry = super::vault(name)?;
     let is_on = on_vaults()
         .unwrap_or_default()
         .iter()
@@ -46,11 +44,7 @@ pub fn begin_delete(name: &str) -> Result<PendingDelete, Error> {
             name: name.to_owned(),
         })?)?);
     }
-    Ok(PendingDelete {
-        registry,
-        entry,
-        off_message,
-    })
+    Ok(PendingDelete { entry, off_message })
 }
 
 impl PendingDelete {
@@ -91,11 +85,7 @@ impl VerifiedDelete {
     /// Removes the vault file, its mount folder and its registry entry; `close_explorer` closes windows
     /// showing it first.
     pub fn remove(self, close_explorer: bool) -> Result<DeleteResult, Error> {
-        let PendingDelete {
-            mut registry,
-            entry,
-            off_message,
-        } = self.pending;
+        let PendingDelete { entry, off_message } = self.pending;
         if self.remove_file {
             fs::remove_file(&entry.file)?;
         }
@@ -107,6 +97,8 @@ impl VerifiedDelete {
                 Error::other(format!("mount folder {}: {e}", entry.mount.display()))
             })?;
         }
+        // Loaded only now, so a vault created while the password was checked keeps its entry.
+        let mut registry = Registry::load()?;
         registry.remove(&entry.name)?;
         registry.save()?;
         Ok(DeleteResult {

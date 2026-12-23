@@ -26,6 +26,12 @@ pub const SOLID_RED: ButtonColors = ButtonColors {
     line: theme::RED,
 };
 
+pub const SOLID_BLACK: ButtonColors = ButtonColors {
+    fill: theme::BLACK,
+    text: theme::WHITE,
+    line: theme::BLACK,
+};
+
 /// A clickable area named `label` for screen readers. The caller draws it.
 pub fn click_area(ui: &Ui, rect: Rect, id: Id, label: &str, enabled: bool) -> Response {
     let sense = if enabled {

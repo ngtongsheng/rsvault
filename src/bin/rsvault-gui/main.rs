@@ -1,14 +1,22 @@
 //! The Vault window: every registered vault as a box to click on or off. The work happens in `rsvault::ops`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod about_screen;
 mod app;
+mod box_menu;
+mod create_dialog;
+mod create_form;
+mod dialog;
+mod drive_letters;
+mod location_field;
 mod main_screen;
 mod password;
 mod password_field;
+mod prompt_dialog;
 mod state;
+mod text_field;
 mod theme;
 mod title_bar;
-mod turn_on_dialog;
 mod vault_box;
 mod widgets;
 mod worker;

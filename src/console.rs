@@ -6,8 +6,6 @@ use std::path::{Path, PathBuf};
 use rsvault::ops;
 use zeroize::Zeroizing;
 
-use crate::cli;
-
 /// Whether prompts are allowed: stdin is a terminal and `--json` is not set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Interactive(bool);
@@ -45,9 +43,10 @@ pub fn prompt_name() -> io::Result<String> {
 pub fn prompt_size() -> io::Result<u64> {
     let answer: String = cliclack::input("Size (e.g. 64M, 1G)")
         .default_input("1G")
-        .validate(|input: &String| cli::parse_size(input).map(|_| ()))
+        .validate(|input: &String| rsvault::ops::parse_size(input).map(|_| ()))
         .interact()?;
-    cli::parse_size(&answer).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
+    rsvault::ops::parse_size(&answer)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
 }
 
 pub fn prompt_folder(default: &Path) -> io::Result<PathBuf> {

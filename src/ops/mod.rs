@@ -4,6 +4,7 @@
 
 mod create;
 mod delete;
+mod size;
 mod status;
 mod switch;
 
@@ -12,8 +13,9 @@ use std::path::PathBuf;
 
 pub use create::{CreatePlan, CreateResult, NewVault, check_create};
 pub use delete::{DeleteResult, PendingDelete, VerifiedDelete, begin_delete};
+pub use size::parse_size;
 pub use status::{State, VaultStatus, status};
-pub use switch::{OffResult, OnPlan, OnResult, check_on, off, on_vault_names};
+pub use switch::{OffResult, OnPlan, OnResult, check_on, off, on_vault_names, open_folder};
 
 use crate::Error;
 use crate::ipc::{self, OnVault, Request, Response};
