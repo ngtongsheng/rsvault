@@ -5,7 +5,7 @@ folder or drive that any program can use. While it is off, there is only the fil
 comes from a loopback iSCSI disk, how the keys are derived, where the trust boundaries sit, what `on` and `off` do,
 and what an attacker-style review found in our own code.
 
-It describes rsvault v0.1.2, a beta that no outside human has reviewed. [SECURITY.md](../SECURITY.md) has the short
+It describes rsvault v0.1.3, a beta that no outside human has reviewed. [SECURITY.md](../SECURITY.md) has the short
 version of what it protects against and what it does not.
 
 ## The problem

@@ -1,6 +1,6 @@
 # Security
 
-rsvault v0.1.2 is a beta. No outside human has reviewed it, and the vault format and the command line may change before 1.0. Do not rely on it for secrets whose loss would be serious.
+rsvault v0.1.3 is a beta. No outside human has reviewed it, and the vault format and the command line may change before 1.0. Do not rely on it for secrets whose loss would be serious.
 
 ## Supported versions
 
