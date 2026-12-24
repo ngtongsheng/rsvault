@@ -1,6 +1,7 @@
 //! A filesystem with one file, `disk.img`: the unlocked vault as a raw disk.
 
 use std::ffi::OsStr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -11,14 +12,16 @@ use fuser::{
 };
 
 use crate::disk_file::DiskFile;
+use crate::guarded_disk::GuardedDisk;
 use crate::vault::EncryptedDevice;
 
 pub const IMAGE_NAME: &str = "disk.img";
 const IMAGE: INodeNo = INodeNo(2);
 const TTL: Duration = Duration::from_secs(1);
 
+pub type VaultDisk = DiskFile<GuardedDisk<EncryptedDevice>>;
 /// Empty until the vault is unlocked, which happens after the filesystem is mounted.
-pub type UnlockedDisk = Arc<OnceLock<Mutex<DiskFile<EncryptedDevice>>>>;
+pub type UnlockedDisk = Arc<OnceLock<Mutex<VaultDisk>>>;
 
 /// Requests that reached the vault, printed as evidence.
 #[derive(Default, Debug)]
@@ -36,24 +39,32 @@ pub struct DiskFs {
     pub size: u64,
     pub uid: u32,
     pub gid: u32,
-    /// Constant, so that the client never drops its cache for a change it made itself.
+    /// The client never drops its cache for a change it made itself, as this stays the same for those.
     pub modified: SystemTime,
+    /// Seconds added to `modified`, so that the client drops its cache when something was hidden or shown.
+    pub version: Arc<AtomicU64>,
+    /// Lets every account in, to show what the protection is for.
+    pub open_to_all: bool,
 }
 
 impl DiskFs {
     fn attr(&self, ino: INodeNo) -> Option<FileAttr> {
-        let (kind, perm, size) = match ino {
+        let (kind, mut perm, size) = match ino {
             INodeNo::ROOT => (FileType::Directory, 0o700, 0),
             IMAGE => (FileType::RegularFile, 0o600, self.size),
             _ => return None,
         };
+        if self.open_to_all {
+            perm |= (perm >> 3) | (perm >> 6);
+        }
+        let modified = self.modified + Duration::from_secs(self.version.load(Ordering::SeqCst));
         Some(FileAttr {
             ino,
             size,
             blocks: size / 512,
-            atime: self.modified,
-            mtime: self.modified,
-            ctime: self.modified,
+            atime: modified,
+            mtime: modified,
+            ctime: modified,
             crtime: self.modified,
             kind,
             perm,
@@ -77,7 +88,7 @@ impl DiskFs {
     fn with_disk<T>(
         &self,
         ino: INodeNo,
-        work: impl FnOnce(&mut DiskFile<EncryptedDevice>) -> std::io::Result<T>,
+        work: impl FnOnce(&mut VaultDisk) -> std::io::Result<T>,
     ) -> Result<T, Errno> {
         if ino != IMAGE {
             return Err(Errno::EISDIR);

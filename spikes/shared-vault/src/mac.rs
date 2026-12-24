@@ -6,24 +6,28 @@ mod disk_fs;
 use std::error::Error;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::io::Read;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use fuser::{Config, MountOption};
+use fuser::{Config, MountOption, SessionACL};
 
 use crate::disk_file::DiskFile;
-use crate::mount_listing::{disk_at, server_socket_at};
+use crate::guarded_disk::{GuardedDisk, Shown};
+use crate::mount_listing::{attached_disk, disk_at, disk_of_image, server_socket_at};
 use crate::vault;
-use disk_fs::{DiskFs, IMAGE_NAME, Requests, UnlockedDisk};
+use disk_fs::{DiskFs, IMAGE_NAME, Requests, UnlockedDisk, VaultDisk};
 
 const HDIUTIL: &str = "/usr/bin/hdiutil";
 const DISKUTIL: &str = "/usr/sbin/diskutil";
 const MOUNT: &str = "/sbin/mount";
+const MOUNT_EXFAT: &str = "/sbin/mount_exfat";
 const UMOUNT: &str = "/sbin/umount";
 /// How long `off` retries an unmount and then waits for the server to end.
 const END_TIMEOUT: Duration = Duration::from_secs(20);
@@ -114,12 +118,22 @@ fn absolute(folder: &Path) -> io::Result<PathBuf> {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Attach {
+    /// Keeps other accounts out; see `open_protected`.
+    #[default]
+    Protected,
+    /// Attached and mounted in one step by `hdiutil attach`, with nothing closed on purpose.
+    PlainHdiutil,
+    /// The same with `diskutil image attach`, which macOS 27 asks for in place of `hdiutil attach`.
+    PlainDiskutil,
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct Options {
     /// A second process unmounts the NFS mount if this one dies.
     pub watcher: bool,
-    /// Attach with `diskutil image attach`, which macOS 27 asks for in place of `hdiutil attach`.
-    pub diskutil: bool,
+    pub attach: Attach,
 }
 
 /// Opens `vault` at the existing empty `folder` and serves it until `off`.
@@ -130,14 +144,23 @@ pub fn on(
     password: impl FnOnce() -> io::Result<zeroize::Zeroizing<String>>,
 ) -> Result<(), Box<dyn Error>> {
     let folder = absolute(folder)?;
+    let protected = options.attach == Attach::Protected;
     let file = OpenOptions::new().read(true).write(true).open(vault)?;
     let size = vault::usable_bytes(file.metadata()?.len()).ok_or("not a vault: too short")?;
     let work = WorkFolder::create()?;
     let owner = fs::metadata(&work.0)?;
+    if protected {
+        // Every account counts as the owner of an exFAT volume, so only the way to it can be closed.
+        only_ours(
+            folder.parent().ok_or("the folder has no parent")?,
+            owner.uid(),
+        )?;
+    }
 
     let started = Instant::now();
     let disk = UnlockedDisk::default();
     let requests = Arc::new(Mutex::new(Requests::default()));
+    let version = Arc::new(AtomicU64::new(0));
     let filesystem = DiskFs {
         disk: Arc::clone(&disk),
         requests: Arc::clone(&requests),
@@ -145,11 +168,16 @@ pub fn on(
         uid: owner.uid(),
         gid: owner.gid(),
         modified: SystemTime::now(),
+        version: Arc::clone(&version),
+        open_to_all: !protected,
     };
     let mut config = Config::default();
     config
         .mount_options
         .push(MountOption::FSName("shared-vault".into()));
+    if !protected {
+        config.acl = SessionACL::All;
+    }
     if options.watcher {
         config.mount_options.push(MountOption::AutoUnmount);
     }
@@ -158,18 +186,30 @@ pub fn on(
     let served = Instant::now();
 
     // Only now: the watcher is a fork that keeps a copy of this process's memory, which must not hold keys.
-    unlock_into(&disk, file, password()?.as_bytes())?;
+    let shown = if protected {
+        Shown::NoPartition
+    } else {
+        Shown::Everything
+    };
+    let unlocked = GuardedDisk::new(vault::unlock(file, password()?.as_bytes())?, shown)?;
+    let vault_disk = disk.get_or_init(|| Mutex::new(DiskFile::new(unlocked)));
     let unlocked = Instant::now();
 
     let image = work.nfs().join(IMAGE_NAME);
     let (folder, image) = (text(&folder)?, text(&image)?);
-    let attached = if options.diskutil {
-        let how = ["--mountOptions", "nobrowse", "--mountPoint", folder, image];
-        run(DISKUTIL, &[&["image", "attach"], &how[..]].concat())?
-    } else {
-        let raw = ["-imagekey", "diskimage-class=CRawDiskImage"];
-        let how = ["-nobrowse", "-mountpoint", folder, image];
-        run(HDIUTIL, &[&["attach"], &raw[..], &how[..]].concat())?
+    let attached = match options.attach {
+        Attach::Protected => open_protected(folder, image, owner.uid(), owner.gid(), |shown| {
+            show(vault_disk, &version, shown);
+        })?,
+        Attach::PlainDiskutil => {
+            let how = ["--mountOptions", "nobrowse", "--mountPoint", folder, image];
+            run(DISKUTIL, &[&["image", "attach"], &how[..]].concat())?
+        }
+        Attach::PlainHdiutil => {
+            let raw = ["-imagekey", "diskimage-class=CRawDiskImage"];
+            let how = ["-nobrowse", "-mountpoint", folder, image];
+            run(HDIUTIL, &[&["attach"], &raw[..], &how[..]].concat())?
+        }
     };
     eprint!("{attached}");
     println!(
@@ -195,14 +235,98 @@ pub fn on(
     Ok(())
 }
 
-fn unlock_into(
-    disk: &OnceLock<Mutex<DiskFile<vault::EncryptedDevice>>>,
-    file: fs::File,
-    password: &[u8],
-) -> Result<(), Box<dyn Error>> {
-    let unlocked = vault::unlock(file, password)?;
-    disk.set(Mutex::new(DiskFile::new(unlocked)))
-        .map_err(|_| "the vault is already unlocked".into())
+fn show(disk: &Mutex<VaultDisk>, version: &AtomicU64, shown: Shown) {
+    disk.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .device()
+        .show(shown);
+    version.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Fails unless `path` belongs to `uid` and gives no rights to anybody else.
+fn only_ours(path: &Path, uid: u32) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.uid() != uid || metadata.permissions().mode() & 0o077 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} is open to other accounts", path.display()),
+        ));
+    }
+    Ok(())
+}
+
+/// Attaches `image` and mounts its partition at `folder` so that no other account gets at the files.
+///
+/// 1. Attach without mounting, while the partition reads as zeros. macOS finds no filesystem to offer to others.
+/// 2. Check that only we can open the device nodes. Nothing was shown before.
+/// 3. Show the partition and mount it ourselves. Disk Arbitration would mount it for others too.
+/// 4. Hide the boot region: whoever unmounts the volume now cannot mount it again.
+fn open_protected(
+    folder: &str,
+    image: &str,
+    uid: u32,
+    gid: u32,
+    show: impl Fn(Shown),
+) -> Result<String, Box<dyn Error>> {
+    let attached = run(DISKUTIL, &["image", "attach", "--noMount", image])?;
+    let (disk, partition) = attached_disk(&attached)
+        .ok_or_else(|| format!("not a disk with one partition: {attached}"))?;
+    let mount = || -> Result<(), Box<dyn Error>> {
+        let name = |device: &str| device.trim_start_matches("/dev/").to_owned();
+        let raw = PathBuf::from(format!("/dev/r{}", name(partition)));
+        for node in [name(disk), name(partition)] {
+            for node in [format!("/dev/{node}"), format!("/dev/r{node}")] {
+                only_ours(Path::new(&node), uid)?;
+            }
+        }
+        let shown = Instant::now();
+        show(Shown::Everything);
+        wait_for_boot_sector(&raw, true)?;
+        let visible = Instant::now();
+        let (uid, gid) = (uid.to_string(), gid.to_string());
+        let how = ["-o", "nobrowse,nodev,nosuid", "-u", &uid, "-g", &gid];
+        let mounted = run(
+            MOUNT_EXFAT,
+            &[&how[..], &["-m", "700", partition, folder]].concat(),
+        );
+        let done = Instant::now();
+        show(Shown::NoBootRegion);
+        mounted?;
+        wait_for_boot_sector(&raw, false)?;
+        if disk_at(&run(MOUNT, &[])?, Path::new(folder)) != Some(disk) {
+            return Err("the volume is not at its folder".into());
+        }
+        eprintln!(
+            "protected: visible after {} ms, mounted after {} ms, hidden after {} ms",
+            (visible - shown).as_millis(),
+            (done - visible).as_millis(),
+            done.elapsed().as_millis()
+        );
+        Ok(())
+    };
+    if let Err(e) = mount() {
+        show(Shown::NoPartition);
+        run(HDIUTIL, &["detach", "-force", disk])?;
+        return Err(e);
+    }
+    Ok(attached)
+}
+
+/// Waits until the first sector of the partition `raw` reads as zeros, or as something else if `shown`. The layers
+/// between the device and the server may answer from a cache.
+fn wait_for_boot_sector(raw: &Path, shown: bool) -> io::Result<()> {
+    retry(|| {
+        let mut sector = [0; 512];
+        fs::File::open(raw)?.read_exact(&mut sector)?;
+        if (sector != [0; 512]) == shown {
+            return Ok(());
+        }
+        Err(io::Error::other(if shown {
+            "the boot sector does not appear"
+        } else {
+            "the boot sector can still be read"
+        }))
+    })
 }
 
 /// Repeats `attempt` until it works or `END_TIMEOUT` has passed.
@@ -246,7 +370,6 @@ pub fn off(folder: &Path) -> Result<(), Box<dyn Error>> {
     let (work, socket) = find_open(&folder)?.ok_or("no vault is open there")?;
     let nfs = work.join("nfs");
     let mounts = run(MOUNT, &[])?;
-    let disk = disk_at(&mounts, &folder);
 
     if UnixStream::connect(&socket).is_err() {
         eprintln!("the server is gone, cleaning up");
@@ -254,7 +377,7 @@ pub fn off(folder: &Path) -> Result<(), Box<dyn Error>> {
         if server_socket_at(&mounts, &nfs).is_some() {
             run(UMOUNT, &["-f", text(&nfs)?])?;
         }
-        if let Some(disk) = disk {
+        if let Some(disk) = disk_at(&mounts, &folder) {
             run(HDIUTIL, &["detach", "-force", disk])?;
         }
         fs::remove_file(&socket)?;
@@ -264,7 +387,8 @@ pub fn off(folder: &Path) -> Result<(), Box<dyn Error>> {
     }
 
     let started = Instant::now();
-    if let Some(disk) = disk {
+    // Not by the folder: another account may have unmounted the volume.
+    if let Some(disk) = disk_of_image(&run(HDIUTIL, &["info"])?, &nfs.join(IMAGE_NAME)) {
         run(HDIUTIL, &["detach", disk])?;
     }
     let detached = Instant::now();

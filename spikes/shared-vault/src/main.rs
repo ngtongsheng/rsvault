@@ -4,6 +4,8 @@
 mod block;
 #[cfg(any(target_os = "macos", test))]
 mod disk_file;
+#[cfg(any(target_os = "macos", test))]
+mod guarded_disk;
 mod image;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -25,8 +27,9 @@ use zeroize::Zeroizing;
 const USAGE: &str = "usage: shared-vault import [--dense] <image> <vault>
        shared-vault export <vault> <image>
        shared-vault info <vault>
-       shared-vault on [--watcher] [--diskutil] <vault> <folder>   (macOS, serves until off)
+       shared-vault on [--watcher] [--plain | --diskutil] <vault> <folder>   (macOS, serves until off)
        shared-vault off <folder>   (macOS, no password; also cleans up after a killed server)
+on needs a folder inside one that only you can enter, and keeps other accounts out. --plain and --diskutil do not.
 The password is the first line of stdin.";
 
 fn password() -> io::Result<Zeroizing<String>> {
@@ -74,7 +77,8 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             for flag in flags {
                 match *flag {
                     "--watcher" => options.watcher = true,
-                    "--diskutil" => options.diskutil = true,
+                    "--plain" => options.attach = mac::Attach::PlainHdiutil,
+                    "--diskutil" => options.attach = mac::Attach::PlainDiskutil,
                     _ => return Err(USAGE.into()),
                 }
             }

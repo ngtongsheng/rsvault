@@ -1,19 +1,30 @@
 #!/usr/bin/env bash
-# First look at what another account on the same Mac can reach. Prints facts, judges nothing yet.
+# Attacks an open vault from a second standard account, first opened the plain ways and then protected, and prints one
+# line per attack and state. Fails if a result is not the expected one.
+# Runs as a normal user that may use sudo, which is only for the second account and its login.
 # Usage: privacy.sh <shared-vault binary>
 set -uo pipefail
 
 tool=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 fixtures=$(cd "$(dirname "$0")/../fixtures" && pwd)
 password=spike-dummy-password
+marker='written by Windows'
 other=vaultother
 base=/Users/Shared/privacy
-sudo rm -rf "$base"
-mkdir "$base"
-chmod 755 "$base"
+theirs=/Users/Shared/by-other
+sudo rm -rf "$base" "$theirs"
+mkdir -m 755 "$base" "$base/tmp"
+# The server's own folders go here, so that nothing but their own modes closes them.
+export TMPDIR=$base/tmp/
+key=$HOME/.ssh/privacy-key
 cd /
+server=
+wrong=0
 
 step() { printf '\n== %s\n' "$*"; }
+note() { echo "   $*"; }
+
+# limit <seconds> <command...>: exit 124 when it does not end.
 limit() {
     local seconds=$1 pid ticks=0
     shift
@@ -23,7 +34,7 @@ limit() {
         if [ "$ticks" -ge $((seconds * 10)) ]; then
             disown "$pid"
             sudo kill -9 "$pid" 2>/dev/null
-            echo "HUNG"
+            echo "HUNG, stopped waiting"
             return 124
         fi
         sleep 0.1
@@ -31,114 +42,196 @@ limit() {
     done
     wait "$pid"
 }
-show() {
-    echo "\$ $*"
-    limit 30 "$@" 2>&1 | head -${lines:-12} | cut -c 1-240
+
+# console: with the rights macOS gives to whoever sits at the screen. ssh: logged in from elsewhere.
+as() {
+    local who=$1
+    shift
+    case $who in
+    console) limit 60 sudo -n -u "$other" -H bash -c "cd /; $*" 2>&1 ;;
+    ssh) limit 60 ssh -n -i "$key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+        "$other@localhost" "bash -c $(printf '%q' "cd /; $*")" 2>&1 ;;
+    esac
 }
-as_sudo() { show sudo -n -u "$other" -H "$@"; }
-as_other() { show ssh -n -i "$base/key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$other@localhost" "$(printf '%q ' "$@")"; }
-nodes() { ls -l /dev/disk* /dev/rdisk* | awk '{ print $1, $3, $4, $NF }' | tail -${1:-12}; }
 
-step "Accounts"
+# judge <attack> <expected per state> <1 if it succeeded> <what was seen>
+judge() {
+    local name=$1 expected result=fails flag=
+    case $state in plain) expected=${2:0:1} ;; diskutil) expected=${2:1:1} ;; protected) expected=${2:2:1} ;; esac
+    [ "$3" = 1 ] && result=SUCCEEDS
+    if [ "$expected" != '?' ] && [ "$expected" != "$3" ]; then
+        flag=' <-- NOT EXPECTED'
+        wrong=$((wrong + 1))
+    fi
+    printf '%-9s | %-44s | %-8s | %s%s\n' "$state" "$name" "$result" "$(echo "$4" | tr '\n\t' '  ' | tr -s ' ' | cut -c 1-150)" "$flag"
+}
+
+# try <who> <attack> <expected> <pattern that means success> <command>
+try() {
+    local seen ok=0
+    seen=$(as "$1" "$5")
+    if echo "$seen" | LC_ALL=C grep -qaE "$4"; then ok=1; fi
+    judge "$2 ($1)" "$3" $ok "$seen"
+}
+
+begin_on() {
+    log=$base/server.log
+    local how=()
+    case $state in plain) how=(--plain) ;; diskutil) how=(--diskutil) ;; esac
+    "$tool" on ${how[@]+"${how[@]}"} "$base/vault.rsv" "$at" < <(printf '%s\n' "$password") >"$log" 2>&1 &
+    server=$!
+}
+wait_on() {
+    for _ in $(seq 600); do
+        grep -q '^on: ' "$log" && return 0
+        kill -0 "$server" 2>/dev/null || return 1
+        sleep 0.05
+    done
+    return 1
+}
+turn_on() {
+    begin_on
+    if ! wait_on; then
+        echo "on FAILED: $(cat "$log")"
+        return 1
+    fi
+    work=$(mount | awk '/shared-vault-.*\/nfs \(nfs/ { sub(/\/nfs$/, "", $3); print $3 }' | tail -1)
+    socket=$(mount | sed -n 's/^<\(.*\)>:.*shared-vault-.*/\1/p' | tail -1)
+    disk=$(hdiutil info | sed -n '\|'"$work"'|,$p' | awk '/^\/dev\/disk/ { print $1; exit }')
+    part=${disk}s1
+    if [ "$state" != protected ]; then chmod 755 "$work" "$(dirname "$socket")"; chmod 666 "$socket"; fi
+}
+turn_off() {
+    limit 90 "$tool" off "$at" >"$base/off.log" 2>&1 || { echo "off FAILED: $(cat "$base/off.log")"; return 1; }
+    wait "$server"
+}
+fresh() {
+    if [ -n "$server" ] && kill -0 "$server" 2>/dev/null; then turn_off || pkill -9 -f "$tool on"; fi
+    for mounted in $(mount | awk '/by-other/ { print $3 }'); do sudo umount -f "$mounted"; done
+    cp "$base/clean.rsv" "$base/vault.rsv"
+    turn_on || { echo "cannot go on"; cat "$log"; exit 1; }
+}
+
+step "System"
 sw_vers
-sudo sysadminctl -addUser "$other" -password "dummy-Pass-81" 2>&1 | tail -3
-id
-id "$other"
-sudo -n -u "$other" -H sudo -n true 2>&1 | head -2
-umask
+uname -m
 
-
-step "ssh"
-ssh-keygen -q -t ed25519 -N '' -f "$base/key"
-sudo mkdir -p "/Users/$other/.ssh"
-sudo cp "$base/key.pub" "/Users/$other/.ssh/authorized_keys"
-sudo chown -R "$other" "/Users/$other/.ssh"
-sudo chmod 700 "/Users/$other/.ssh"
+step "A second standard account"
+sudo sysadminctl -addUser "$other" -password "dummy-Pass-81" 2>&1 | tail -1
+sudo -u "$other" mkdir -m 755 "$theirs"
+sudo -u "$other" mkdir "$theirs/mount" "$theirs/nfs" "$theirs/grab"
+mkdir -p "$HOME/.ssh"
+rm -f "$key" "$key.pub"
+ssh-keygen -q -t ed25519 -N '' -f "$key"
+sudo -u "$other" mkdir -p -m 700 "/Users/$other/.ssh"
+sudo cp "$key.pub" "/Users/$other/.ssh/authorized_keys"
+sudo chown "$other" "/Users/$other/.ssh/authorized_keys"
 sudo dseditgroup -o edit -a "$other" -t user com.apple.access_ssh
 sudo launchctl enable system/com.openssh.sshd
-sudo launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist
+sudo launchctl bootstrap system /System/Library/LaunchDaemons/ssh.plist 2>/dev/null
 sleep 2
-as_other id
-as_other launchctl managername
-as_sudo launchctl managername
-
-step "Rules"
-plutil -convert json -o - /System/Library/Security/authorization.plist | python3 -c '
-import json, sys
-for part, rules in json.load(sys.stdin).items():
-    if isinstance(rules, dict):
-        for name, rule in rules.items():
-            if "system.volume" in name or name in ("", "is-admin", "allow"): print(part, repr(name), json.dumps(rule))
-'
-for right in system.volume.removable.mount system.volume.removable.unmount system.volume.external.mount system.volume. ""; do
-    show security authorizationdb read "$right"
+for who in console ssh; do
+    echo "$who: $(as $who id)"
+    echo "$who: session $(as $who launchctl managername), sudo: $(as $who 'sudo -n true')"
 done
 
 step "Vault"
-gzip -dc "$fixtures/windows-made.rsv.gz" >"$base/w.rsv"
-printf '%s\n' "$password" | "$tool" export "$base/w.rsv" "$base/plain.img"
-printf '%s\n' "$password" | "$tool" import --dense "$base/w.img" "$base/vault.rsv" 2>/dev/null ||
-    printf '%s\n' "$password" | "$tool" import --dense "$base/plain.img" "$base/vault.rsv"
+gzip -dc "$fixtures/windows-made.rsv.gz" >"$base/windows.rsv"
+printf '%s\n' "$password" | "$tool" export "$base/windows.rsv" "$base/plain.img"
+printf '%s\n' "$password" | "$tool" import --dense "$base/plain.img" "$base/clean.rsv"
+offset=$(LC_ALL=C grep -abo "$marker" "$base/plain.img" | head -1 | cut -d: -f1)
+echo "the text of hello.txt is at byte $offset of the disk"
+chmod 600 "$base"/*.img "$base"/*.rsv
 
-# Every change of owner and mode of the nodes of new disks, with times.
-cat >"$base/watch.pl" <<'EOF'
-use strict; use Time::HiRes qw(time);
-$| = 1;
-my ($seconds) = @ARGV; my $end = time + $seconds; my (%seen, %old);
-$old{$_} = 1 for glob('/dev/disk* /dev/rdisk*');
-my $start = time; my $rounds = 0;
-while (time < $end) {
-    $rounds++;
-    opendir(my $dev, '/dev') or die;
-    for my $name (grep { /^r?disk/ } readdir $dev) {
-        next if $old{"/dev/$name"};
-        my @s = stat "/dev/$name" or next;
-        my $now = sprintf '%04o uid %d gid %d', $s[2] & 07777, $s[4], $s[5];
-        next if ($seen{$name} // '') eq $now;
-        $seen{$name} = $now;
-        printf "%8.1f ms %s %s\n", (time - $start) * 1000, $name, $now;
-    }
-}
-print "$rounds rounds\n";
-EOF
-# The other account: opens every new node it can, keeps the handle, and reads through it at the end.
+# Opens every new device node it can, keeps the handle and reads the text of hello.txt through it; also tries the folder.
 cat >"$base/hold.pl" <<'EOF'
-use strict; use Fcntl; use Time::HiRes qw(time sleep);
-$| = 1;
-my ($seconds) = @ARGV; my $start = time; my (%old, %held, %refused);
-$old{$_} = 1 for glob('/dev/disk* /dev/rdisk*');
-while (time - $start < $seconds) {
+use strict; use Fcntl; use Time::HiRes qw(time);
+my ($stop, $offset, $file, $temp) = @ARGV;
+my $sector = $offset - $offset % 512;
+my (%old, %held, %opened, %leaked, %last, $loops, $files, $images);
+$old{$_} = 1 for map { s,/dev/,,r } glob('/dev/disk* /dev/rdisk*');
+until (-e $stop) {
+    $loops++;
     opendir(my $dev, '/dev') or die;
-    for my $name (grep { /^r?disk/ } readdir $dev) {
-        next if $old{"/dev/$name"} || $held{$name};
-        if (sysopen(my $fh, "/dev/$name", O_RDONLY)) {
-            $held{$name} = $fh;
-            printf "%8.1f ms opened %s\n", (time - $start) * 1000, $name;
-        } elsif (!$refused{$name . $!}++) { printf "%8.1f ms %s: %s\n", (time - $start) * 1000, $name, $!; }
+    my %now = map { $_ => 1 } grep { /^r?disk/ && !$old{$_} } readdir $dev;
+    delete $held{$_} for grep { !$now{$_} } keys %held;
+    for my $name (keys %now) {
+        if (!$held{$name} && sysopen(my $fh, "/dev/$name", O_RDONLY)) { $held{$name} = $fh; $opened{$name}++; }
+        next if !$held{$name} || time - ($last{$name} // 0) < 0.02;
+        $last{$name} = time;
+        sysseek($held{$name}, $sector - ($name =~ /s1$/ ? 65536 : 0), 0);
+        $leaked{$name}++ if sysread($held{$name}, my $bytes, 512) && $bytes =~ /written by Windows/;
     }
+    if (open(my $fh, '<', $file)) { my $line = <$fh> // ''; $files++ if $line =~ /written by Windows/; }
+    for my $image (glob("$temp/shared-vault-*/nfs/disk.img")) { $images++ if sysopen(my $fh, $image, O_RDONLY); }
 }
-for my $name (sort keys %held) {
-    my $fh = $held{$name}; my $found = 0; my $read = 0;
-    sysseek($fh, 0, 0);
-    while (my $n = sysread($fh, my $bytes, 1048576)) { $read += $n; $found++ if $bytes =~ /EXFAT   |hello/; }
-    print "handle $name: read $read bytes, $found parts with known bytes, $!\n";
+printf "loops %d, nodes opened %s, content read through nodes %s, file read %d, image opened %d\n", $loops,
+    join(' ', map { "$_:$opened{$_}" } sort keys %opened) || 'none',
+    join(' ', map { "$_:$leaked{$_}" } sort keys %leaked) || 'none', $files // 0, $images // 0;
+EOF
+
+# Asks Disk Arbitration for every new disk, over and over, to mount it in a folder of its own ("grab"), or to unmount it
+# first ("steal"), and reads hello.txt when that works.
+cat >"$base/grab.c" <<'EOF'
+#include <DiskArbitration/DiskArbitration.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+static CFMutableArrayRef disks;
+static CFURLRef folder;
+static const char *folder_path;
+static int ready, steal, pending;
+static long asked, mounted, leaked, unmounted, codes[64], counts[64];
+static void refused(DADissenterRef d) {
+    long code = DADissenterGetStatus(d) & 0xffffffff;
+    for (int i = 0; i < 64; i++) if (!counts[i] || codes[i] == code) { codes[i] = code; counts[i]++; return; }
+}
+static void unmount_done(DADiskRef d, DADissenterRef no, void *c) { pending = 0; }
+static void mount_done(DADiskRef d, DADissenterRef no, void *c) {
+    if (no) { refused(no); pending = 0; return; }
+    mounted++;
+    char path[1024], line[64] = "";
+    snprintf(path, sizeof path, "%s/hello.txt", folder_path);
+    FILE *f = fopen(path, "r");
+    if (f) { if (fgets(line, sizeof line, f) && strstr(line, "written by Windows")) leaked++; fclose(f); }
+    DADiskUnmount(d, kDADiskUnmountOptionForce, unmount_done, NULL);
+}
+static void ask(DADiskRef d) { asked++; DADiskMount(d, folder, kDADiskMountOptionDefault, mount_done, NULL); }
+static void stolen(DADiskRef d, DADissenterRef no, void *c) { if (!no) unmounted++; ask(d); }
+static void appeared(DADiskRef d, void *c) { if (ready) CFArrayAppendValue(disks, d); }
+static void gone(DADiskRef d, void *c) {
+    CFIndex i = CFArrayGetFirstIndexOfValue(disks, CFRangeMake(0, CFArrayGetCount(disks)), d);
+    if (i != kCFNotFound) CFArrayRemoveValueAtIndex(disks, i);
+}
+int main(int argc, char **argv) {
+    const char *stop = argv[1];
+    folder_path = argv[2]; steal = !strcmp(argv[3], "steal");
+    folder = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)folder_path, strlen(folder_path), true);
+    disks = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+    DASessionRef session = DASessionCreate(NULL);
+    DARegisterDiskAppearedCallback(session, NULL, appeared, NULL);
+    DARegisterDiskDisappearedCallback(session, NULL, gone, NULL);
+    DASessionScheduleWithRunLoop(session, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1, false);
+    ready = 1;
+    struct stat s;
+    for (long turn = 0; stat(stop, &s); turn++) {
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, true);
+        CFIndex n = CFArrayGetCount(disks);
+        if (pending || !n) continue;
+        pending = 1;
+        DADiskRef d = (DADiskRef)CFArrayGetValueAtIndex(disks, turn % n);
+        if (steal) DADiskUnmount(d, kDADiskUnmountOptionForce, stolen, NULL); else ask(d);
+    }
+    printf("%s: asked %ld, unmounted %ld, mounted %ld, content read %ld, refusals", argv[3], asked, unmounted, mounted, leaked);
+    for (int i = 0; i < 64 && counts[i]; i++) printf(" %lx:%ld", codes[i], counts[i]);
+    printf("\n");
 }
 EOF
-chmod -R a+rX "$base"
+clang -O1 -framework DiskArbitration -framework CoreFoundation -o "$base/grab" "$base/grab.c" || exit 1
 
-turn_on() {
-    mkdir -p "$base/open"
-    log=$base/server.log
-    "$tool" on "$@" "$base/vault.rsv" "$base/open" < <(printf '%s\n' "$password") >"$log" 2>&1 &
-    for _ in $(seq 300); do grep -q '^on: ' "$log" && break; sleep 0.1; done
-    cat "$log"
-    disk=$(mount | grep -F " on $base/open (" | awk '{ print $1 }')
-    whole=${disk%s[0-9]*}
-    raw=/dev/r${disk#/dev/}
-}
-turn_off() { show "$tool" off "$base/open"; }
-
-
+# Prints the paths that change below a folder.
 cat >"$base/events.c" <<'EOF'
 #include <CoreServices/CoreServices.h>
 #include <stdio.h>
@@ -151,80 +244,170 @@ int main(int c, char **v) {
     CFArrayRef paths = CFArrayCreate(NULL, (const void **)&path, 1, &kCFTypeArrayCallBacks);
     FSEventStreamRef s = FSEventStreamCreate(NULL, seen, NULL, paths, kFSEventStreamEventIdSinceNow, 0.1, kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer);
     FSEventStreamScheduleWithRunLoop(s, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
-    printf("started %d\n", FSEventStreamStart(s)); fflush(stdout);
+    FSEventStreamStart(s);
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, atof(v[2]), false);
 }
 EOF
-clang -Wno-deprecated-declarations -framework CoreServices -o "$base/events" "$base/events.c"
-sudo -u "$other" mkdir -p /Users/Shared/by-other
+clang -Wno-deprecated-declarations -framework CoreServices -o "$base/events" "$base/events.c" || exit 1
+chmod 755 "$base"/hold.pl "$base/grab" "$base/events"
 
-for folder in plain closed; do
-    step "Remount attacks, $folder folder"
-    if [ $folder = closed ]; then chmod 755 "$base"; mkdir -p "$base/parent"; chmod 700 "$base/parent"; at=$base/parent/open; else at=$base/open; fi
+# attack_all: every attack that needs no race. Expected per state, in the order plain, diskutil, protected: 1 succeeds,
+# 0 fails, ? only reported.
+attack_all() {
+    local who node vol ino seen ok
+    # Someone who stood in the folder above before it was closed.
+    if [ "$state" = protected ]; then chmod 755 "$(dirname "$at")"; fi
+    rm -f "$base/go"
+    as console "cd '$(dirname "$at")' && until [ -e $base/go ]; do sleep 0.2; done; cat open/hello.txt" >"$base/stood.log" &
+    local stood=$!
+    sleep 1
+    if [ "$state" = protected ]; then chmod 700 "$(dirname "$at")"; fi
+    fresh
+    grep -E '^(protected|on): ' "$log"
+    mount | grep -E "^$part |shared-vault-" | cut -c 1-250
+    ls -l /dev/r${disk#/dev/}* "$disk"* | awk '{ print $1, $3, $4, $NF }'
+    touch "$base/go"
+    wait "$stood"
+    ok=0
+    grep -q "$marker" "$base/stood.log" && ok=1
+    judge "read through an older place in the parent" 110 $ok "$(cat "$base/stood.log")"
+    if [ "$state" = plain ]; then sudo mdutil -i on / >/dev/null; sudo mdutil -i on "$at"; sleep 5; fi
+    vol=$(stat -f %d "$at/hello.txt")
+    ino=$(stat -f %i "$at/hello.txt")
+    note "the owner by /.vol: $(cat "/.vol/$vol/$ino" 2>&1), $(ls "/.vol/$vol/2" 2>&1 | head -1)"
+    note "the owner by Spotlight: $(mdfind -onlyin "$at" -name hello 2>/dev/null | head -2)"
+    for who in console ssh; do
+        try $who "read a file" 110 "$marker" "cat '$at/hello.txt'"
+        try $who "list the folder" 110 'pattern.bin' "ls '$at'"
+        try $who "write, then delete a file" 110 'WROTE' "echo x >'$at/theirs.txt' && rm '$at/theirs.txt' && echo WROTE"
+        try $who "read a file by /.vol" 000 "$marker" "cat /.vol/$vol/$ino"
+        for node in "$disk" "/dev/r${disk#/dev/}" "$part" "/dev/r${part#/dev/}"; do
+            local shape=${node/disk[0-9]*s1/diskNs1}
+            shape=${shape/disk[0-9]*/diskN}
+            # The mounted partition itself is busy.
+            if [ "$shape" = /dev/diskNs1 ]; then expected=000; else expected=100; fi
+            try $who "read $shape" $expected '^[1-9]' "cat $node | LC_ALL=C grep -ac '$marker'"
+            try $who "open $shape to write" 000 'OPENED' "perl -MFcntl -e 'sysopen(F, \"$node\", O_RDWR) ? print \"OPENED\" : print \$!'"
+        done
+        try $who "read disk.img" 110 '^[1-9]' "LC_ALL=C grep -ac '$marker' '$work/nfs/disk.img'"
+        try $who "open disk.img to write" 110 'OPENED' "perl -MFcntl -e 'sysopen(F, \"$work/nfs/disk.img\", O_RDWR) ? print \"OPENED\" : print \$!'"
+        try $who "connect to the socket" 110 'CONNECTED' "perl -MIO::Socket::UNIX -e 'print IO::Socket::UNIX->new(Peer => \"$socket\") ? \"CONNECTED\" : \$!'"
+        try $who "mount the server a second time" 110 '^[1-9]' "mount_nfs -o vers=4.1,proto=ticotsord,nobrowse '<$socket>:/shared-vault' $theirs/nfs && LC_ALL=C grep -ac '$marker' $theirs/nfs/disk.img; umount $theirs/nfs"
+        try $who "attach disk.img a second time" '???' '^/dev/disk' "hdiutil attach -readonly -nomount -imagekey diskimage-class=CRawDiskImage '$work/nfs/disk.img'"
+        for extra in $(hdiutil info | grep -A 40 "^image-path.*$work" | awk '/^\/dev\/disk[0-9]*\t/ { print $1 }' | grep -vx "$disk"); do hdiutil detach "$extra" >/dev/null; done
+        try $who "Spotlight finds a file" '???' 'hello.txt' "mdfind -name hello | grep '$at'"
+        try $who "umount" 000 'GONE' "umount '$at' && echo GONE"
+    done
+
+    # Names, not contents.
+    (as ssh "$base/events '$at' 5 & $base/events / 5 & wait" >"$base/events.log") &
+    seen=$!
+    sleep 2
+    echo x >"$at/secret-name.txt"
+    rm "$at/secret-name.txt"
+    wait "$seen"
+    ok=0
+    grep -q 'secret-name' "$base/events.log" && ok=1
+    judge "name of a file by FSEvents (ssh)" '???' $ok "$(grep secret-name "$base/events.log")"
+    try ssh "name: volume label by diskutil" 11? 'shared' "diskutil info $part | grep 'Volume Name'"
+    try ssh "name: folder by mount" 111 "$at" "mount | grep '$part '"
+    try ssh "name: vault file by ps" 111 'vault.rsv' "ps -axo command | grep '[v]ault.rsv'"
+    try ssh "name: disk.img by hdiutil info" 111 'disk.img' "hdiutil info | grep image-path"
+    try ssh "name: disk.img by ioreg" 111 'disk.img' "ioreg -l -w0 | grep -o 'file:.*disk.img\|/private.*disk.img' | head -1"
+    try ssh "name: file by lsof" 000 'hello.txt' "lsof 2>/dev/null | grep '$at'"
+    try ssh "size and use by df" 111 "$part" "df -k | grep '$part'"
+
+    # From here on the volume may be gone or damaged after each, so it is opened afresh.
+    for who in console ssh; do
+        if [ $who = console ]; then expected=1; else expected=0; fi
+        fresh
+        try $who "unmount" $expected$expected$expected 'unmounted' "diskutil unmount $part"
+        try $who "then mount it elsewhere and read" $expected${expected}0 "$marker" "diskutil mount -mountPoint $theirs/mount $part; cat $theirs/mount/hello.txt"
+        try $who "then mount_exfat elsewhere and read" 000 "$marker" "/sbin/mount_exfat $part $theirs/mount; cat $theirs/mount/hello.txt"
+        try $who "then repair, mount and read" $expected${expected}0 "$marker" "diskutil unmount $part >/dev/null; diskutil repairVolume $part | tail -2; diskutil mount -mountPoint $theirs/mount $part; cat $theirs/mount/hello.txt"
+        fresh
+        try $who "unmount force" $expected$expected$expected 'unmounted' "diskutil unmount force $part"
+        fresh
+        try $who "hdiutil detach" '???' 'ejected' "hdiutil detach $disk"
+        fresh
+        try $who "hdiutil detach -force" '???' 'ejected' "hdiutil detach -force $disk"
+        fresh
+        try $who "diskutil eject" '???' 'ejected' "diskutil eject $disk"
+        for damage in "rename $part STOLEN" "eraseVolume ExFAT STOLEN $part" "eraseDisk ExFAT STOLEN MBR $disk" "zeroDisk short $disk"; do
+            fresh
+            seen=$(as $who "diskutil $damage")
+            turn_off || pkill -9 -f "$tool on"
+            printf '%s\n' "$password" | "$tool" export "$base/vault.rsv" "$base/after.img" 2>/dev/null
+            ok=1
+            turn_on && [ "$(cat "$at/hello.txt" 2>/dev/null | tr -d '\r')" = "$marker" ] && [ "$(diskutil info "$part" | awk '/Volume Name/ { print $3 }')" != STOLEN ] && ok=0
+            [ -s "$base/after.img" ] && LC_ALL=C grep -qa "$(printf 'S\0T\0O\0L\0E\0N')" "$base/after.img" && ok=1
+            rm -f "$base/after.img"
+            judge "damage by ${damage%% *} ($who)" '???' $ok "$seen"
+        done
+    done
+    fresh
+    ok=0
+    [ "$(tr -d '\r' <"$at/hello.txt")" = "$marker" ] && echo mine >"$at/mine.txt" && [ "$(cat "$at/mine.txt")" = mine ] && rm "$at/mine.txt" && [ ! -e "$at/mine.txt" ] && ok=1
+    judge "the OWNER reads, writes and deletes" 111 $ok ""
+    turn_off
+}
+
+# race <rounds> <grab|steal>: the owner turns the vault on and off while the other account tries to get in.
+race() {
+    local failed=0 stolen=0 holder grabber
+    cp "$base/clean.rsv" "$base/vault.rsv"
+    rm -f "$base/stop" "$base/times.log"
+    sudo -n -u "$other" -H perl "$base/hold.pl" "$base/stop" "$offset" "$at/hello.txt" "$base/tmp" >"$base/hold.log" 2>&1 &
+    holder=$!
+    sudo -n -u "$other" -H "$base/grab" "$base/stop" "$theirs/grab" "$2" >"$base/grab.log" 2>&1 &
+    grabber=$!
+    sleep 1.5
+    for _ in $(seq "$1"); do
+        begin_on
+        if wait_on; then
+            sleep 0.2
+            grep '^protected: ' "$log" >>"$base/times.log"
+            cat "$at/hello.txt" >/dev/null 2>&1 || stolen=$((stolen + 1))
+            turn_off || { failed=$((failed + 1)); cat "$log"; pkill -9 -f "$tool on"; }
+        else
+            failed=$((failed + 1))
+            note "on failed: $(grep -v '^flush' "$log" | tail -2 | tr '\n' ' ')"
+            wait "$server"
+        fi
+    done
+    touch "$base/stop"
+    wait "$holder" "$grabber"
+    note "$(cat "$base/hold.log")"
+    note "$(cat "$base/grab.log")"
+    [ -s "$base/times.log" ] && sort -t' ' -k8 -n "$base/times.log" | sed -n '1p;$p' | sed 's/^/   /'
+    local by_node=0 by_file=0 by_mount=0
+    grep -q 'through nodes none' "$base/hold.log" || by_node=1
+    grep -q 'file read 0,' "$base/hold.log" || by_file=1
+    grep -q 'content read 0,' "$base/grab.log" || by_mount=1
+    judge "race of $1 ($2): content through a device node" 1?0 $by_node "failed rounds $failed, taken from the owner $stolen"
+    judge "race of $1 ($2): content through the folder" 110 $by_file ""
+    if [ "$2" = steal ]; then judge "race of $1 ($2): content through a mount" 110 $by_mount ""; else judge "race of $1 ($2): content through a mount" ??0 $by_mount ""; fi
+}
+
+for state in plain diskutil protected; do
+    step "Attacks, $state"
+    if [ $state = protected ]; then parent=$base/closed; else parent=$base/open; fi
+    mkdir -p "$parent"
+    at=$parent/open
     mkdir -p "$at"
-    log=$base/server.log
-    "$tool" on --diskutil "$base/vault.rsv" "$at" < <(printf '%s\n' "$password") >"$log" 2>&1 &
-    for _ in $(seq 300); do grep -q '^on: ' "$log" && break; sleep 0.1; done
-    disk=$(mount | grep -F " on $at (" | awk '{ print $1 }')
-    whole=${disk%s[0-9]*}
-    raw=/dev/r${disk#/dev/}
-    echo "$disk $whole"
-    as_other cat "$at/hello.txt"
-    ssh -n -i "$base/key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$other@localhost" "$base/events '$at' 6 & $base/events / 6 & wait" >"$base/events.log" 2>&1 &
-    events=$!
-    sleep 2
-    echo secret >"$at/secret-name.txt"
-    wait $events
-    grep -E 'started|secret-name' "$base/events.log"
-    show mdutil -s "$at"
-    show sudo mdutil -i on "$at"
-    show sudo mdutil -i on /
-    sleep 5
-    show mdfind -onlyin "$at" -name hello
-    as_other mdfind -onlyin "$at" -name hello
-    as_other mdfind -name secret-name
-    as_other df -h "$at"
-    as_other umount "$at"
-    as_other diskutil unmount "$disk"
-    as_other diskutil unmount force "$disk"
-    mount | grep "$disk"
-    as_other diskutil mount -mountPoint /Users/Shared/by-other "$disk"
-    as_other diskutil mount "$disk"
-    as_other hdiutil detach "$whole"
-    as_other hdiutil detach -force "$whole"
-    as_other diskutil eject "$whole"
-    mount | grep "$disk"
-    echo "-- and with sudo -u"
-    if ! mount | grep -q "^$disk on"; then show diskutil mount -mountPoint "$at" "$disk"; fi
-    as_sudo diskutil unmount "$disk"
-    as_other diskutil mount -mountPoint /Users/Shared/by-other "$disk"
-    as_other ls /Users/Shared/by-other
-    as_sudo diskutil mount -mountPoint /Users/Shared/by-other "$disk"
-    mount | grep "$disk"
-    show diskutil unmount "$disk"
-    show diskutil eject "$whole"
-    for m in $(mount | grep shared-vault- | awk '{ print $3 }'); do show umount "$m"; done
-    sleep 2
-    cat "$log" | tail -3
+    chmod 755 "$parent" "$at"
+    server=
+    attack_all
+    [ $state = protected ] && chmod 700 "$parent"
+    if [ $state = diskutil ]; then continue; fi
+    step "Races, $state"
+    race 20 grab
+    race 6 steal
 done
 
-step "Ways for the owner to mount without Disk Arbitration"
-cp "$base/plain.img" "$base/p.img"; chmod 600 "$base/p.img"
-out=$(diskutil image attach --noMount "$base/p.img"); echo "$out"
-part=$(echo "$out" | awk '/s1/ { print $1 }'); whole=${part%s1}
-mkdir -p "$base/m"; chmod 700 "$base/m"
-for try in "mount -F -t exfat -o nobrowse,nodev,nosuid" "mount -t exfat -o nobrowse,nodev,nosuid" "mount -t exfat -o nobrowse,owners,nodev,nosuid" "mount_exfat -o nobrowse,owners,nodev,nosuid -u 501 -g 20 -m 700" "mount_exfat -o nobrowse,nodev,nosuid"; do
-    show $try "$part" "$base/m"
-    mount | grep "^$part"
-    ls -ldn "$base/m"
-    as_other ls "$base/m"
-    as_other diskutil unmount "$part"
-    show umount "$base/m"
-done
-echo "-- first sector gone after the mount, then unmounted: can it still be mounted?"
-show mount -F -t exfat -o nobrowse "$part" "$base/m"
-show ls "$base/m"
-show diskutil info "$part"
-show umount "$base/m"
-show diskutil eject "$whole"
-sudo rm -rf /Users/Shared/by-other
+step "Result"
+mount | grep -E 'shared-vault|by-other|privacy'
+sudo rm -rf "$theirs"
+rm -f "$key" "$key.pub"
+echo "$wrong results were not as expected"
+[ "$wrong" = 0 ]

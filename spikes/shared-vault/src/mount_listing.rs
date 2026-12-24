@@ -22,6 +22,35 @@ pub fn disk_at<'a>(mount: &'a str, folder: &Path) -> Option<&'a str> {
     }
 }
 
+/// The whole disk that `hdiutil info` says was attached from `image`.
+pub fn disk_of_image<'a>(info: &'a str, image: &Path) -> Option<&'a str> {
+    info.split("\n====")
+        .find(|attached| {
+            attached.lines().any(|line| {
+                line.strip_prefix("image-path")
+                    .and_then(|rest| rest.trim_start().strip_prefix(": "))
+                    .is_some_and(|path| Path::new(path) == image)
+            })
+        })?
+        .lines()
+        .find_map(|line| {
+            line.split('\t')
+                .next()
+                .filter(|disk| disk.starts_with("/dev/disk"))
+        })
+}
+
+/// The whole disk and its only partition, from what `diskutil image attach` prints.
+pub fn attached_disk(output: &str) -> Option<(&str, &str)> {
+    let mut devices = output
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|device| device.starts_with("/dev/disk"));
+    let (disk, partition) = (devices.next()?, devices.next()?);
+    let only = devices.next().is_none() && partition.strip_prefix(disk)?.starts_with('s');
+    only.then_some((disk, partition))
+}
+
 /// The socket of the NFS server mounted at `folder`.
 pub fn server_socket_at(mount: &str, folder: &Path) -> Option<PathBuf> {
     let (socket, _export) = source_at(mount, folder)?
@@ -47,6 +76,33 @@ mod tests {
         assert_eq!(disk("/private/tmp/whole"), Some("/dev/disk13"));
         assert_eq!(disk("/private/tmp"), None);
         assert_eq!(disk("/private/tmp/work/nfs"), None);
+    }
+
+    #[test]
+    fn finds_the_disk_of_an_image() {
+        let info = "framework       : 683\ndriver          : 683
+================================================
+image-path      : /private/tmp/other.img
+image-alias     : /private/tmp/other.img
+/dev/disk4\tFDisk_partition_scheme\t
+================================================
+image-path      : /private/tmp/work/nfs/disk.img
+process ID      : 7
+/dev/disk5\tFDisk_partition_scheme\t
+/dev/disk5s1\tWindows_NTFS\t/private/tmp/open
+";
+        let disk = |image: &str| disk_of_image(info, Path::new(image));
+        assert_eq!(disk("/private/tmp/work/nfs/disk.img"), Some("/dev/disk5"));
+        assert_eq!(disk("/private/tmp/other.img"), Some("/dev/disk4"));
+        assert_eq!(disk("/private/tmp/disk.img"), None);
+    }
+
+    #[test]
+    fn reads_what_an_attach_printed() {
+        let one = "/dev/disk5  \tFDisk_partition_scheme\n/dev/disk5s1\tWindows_NTFS\n";
+        assert_eq!(attached_disk(one), Some(("/dev/disk5", "/dev/disk5s1")));
+        assert_eq!(attached_disk("/dev/disk5\n"), None);
+        assert_eq!(attached_disk(&format!("{one}/dev/disk5s2\tLinux\n")), None);
     }
 
     #[test]

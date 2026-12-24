@@ -16,6 +16,10 @@ impl<D: BlockDevice> DiskFile<D> {
         Self { disk }
     }
 
+    pub fn device(&mut self) -> &mut D {
+        &mut self.disk
+    }
+
     fn len(&self) -> u64 {
         self.disk.block_count() * SECTOR
     }
@@ -144,7 +148,7 @@ mod tests {
             let (mut bytes, mut disk) = numbered();
             disk.write(offset as u64, &vec![0xee; len]).unwrap();
             bytes[offset..offset + len].fill(0xee);
-            assert_eq!(disk.disk.bytes, bytes, "{len} bytes at {offset}");
+            assert_eq!(disk.device().bytes, bytes, "{len} bytes at {offset}");
         }
     }
 
@@ -153,13 +157,13 @@ mod tests {
         let (bytes, mut disk) = numbered();
         assert!(disk.write(2047, &[1, 2]).is_err());
         assert!(disk.write(u64::MAX, &[1, 2]).is_err());
-        assert_eq!(disk.disk.bytes, bytes);
+        assert_eq!(disk.device().bytes, bytes);
     }
 
     #[test]
     fn a_flush_reaches_the_disk() {
         let (_, mut disk) = numbered();
         disk.flush().unwrap();
-        assert_eq!(disk.disk.flushes, 1);
+        assert_eq!(disk.device().flushes, 1);
     }
 }
