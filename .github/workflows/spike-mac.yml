@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: spike-mac-${{ github.ref }}
+  cancel-in-progress: true
+
 defaults:
   run:
     working-directory: spikes/shared-vault
@@ -19,7 +23,7 @@ jobs:
   test:
     # Intel, as Apple silicon runners are the scarce ones.
     runs-on: macos-26-intel
-    timeout-minutes: 20
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@stable
@@ -39,10 +43,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # xcode-27 is GitHub's name for its macOS 27 image.
-        os: [macos-26, macos-26-intel, xcode-27]
+        # xcode-27, GitHub's name for its macOS 27 image, is Apple silicon and can queue for a long time, so it
+        # runs only when the head commit message contains "[arm]".
+        os: ${{ fromJSON(contains(github.event.head_commit.message, '[arm]') && '["macos-26-intel", "xcode-27"]' || '["macos-26-intel"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@stable
@@ -62,7 +67,7 @@ jobs:
           log show --last 5m --info --style compact --predicate 'process CONTAINS "diskimage" OR process CONTAINS "hdi" OR eventMessage CONTAINS[c] "nfs"' | tail -n 200
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: ${{ matrix.os == 'macos-26' && 'mac-written' || format('mac-written-{0}', matrix.os) }}
+          name: ${{ matrix.os == 'macos-26-intel' && 'mac-written' || format('mac-written-{0}', matrix.os) }}
           path: |
             ${{ runner.temp }}/out/mac-written.rsv
             ${{ runner.temp }}/out/mac-written.sha256
