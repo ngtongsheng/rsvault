@@ -17,29 +17,21 @@ const VOLUME_FLAGS: usize = 106;
 /// Set while a mounted volume has changes that are not complete on the disk.
 const VOLUME_DIRTY: u8 = 2;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Shown {
-    /// The partition table; the partition cannot be read or written.
-    NoPartition,
-    Everything,
-    /// All but the boot regions, which read as zeros and keep their content. Written only while mounted.
-    NoBootRegion,
-}
-
 /// Whether the volume is mounted for its owner.
 pub type IsMounted = Box<dyn Fn() -> bool + Send>;
 
 pub struct GuardedDisk<D> {
     disk: D,
     partition_start: u64,
-    shown: Shown,
+    /// The boot regions read as zeros and keep their content, and the disk is written only while mounted.
+    closed: bool,
     is_mounted: IsMounted,
     /// The volume's own dirty mark. An unmount clears it, so while it is set there is no need to ask `is_mounted`.
     dirty: bool,
 }
 
 impl<D: BlockDevice> GuardedDisk<D> {
-    pub fn new(mut disk: D, shown: Shown, is_mounted: IsMounted) -> io::Result<Self> {
+    pub fn new(mut disk: D, is_mounted: IsMounted) -> io::Result<Self> {
         let mut mbr = [0; BLOCK_SIZE];
         disk.read_blocks(0, &mut mbr)?;
         let start = u32::from_le_bytes([mbr[454], mbr[455], mbr[456], mbr[457]]);
@@ -52,32 +44,21 @@ impl<D: BlockDevice> GuardedDisk<D> {
         Ok(Self {
             disk,
             partition_start: start.into(),
-            shown,
+            closed: false,
             is_mounted,
             dirty: false,
         })
     }
 
-    pub fn show(&mut self, shown: Shown) {
-        self.shown = shown;
-    }
-
-    /// The blocks that read as zeros now.
-    fn hidden(&self) -> std::ops::Range<u64> {
-        let start = self.partition_start;
-        match self.shown {
-            Shown::NoPartition => start..u64::MAX,
-            Shown::Everything => start..start,
-            Shown::NoBootRegion => start..start + BOOT_REGIONS,
-        }
+    /// Hides the boot regions from now on.
+    pub fn close(&mut self) {
+        self.closed = true;
     }
 
     /// Whether `buf` may be written at `lba`.
     fn may_write(&mut self, lba: u64, buf: &[u8]) -> io::Result<bool> {
-        match self.shown {
-            Shown::NoPartition => return Ok(false),
-            Shown::Everything => return Ok(true),
-            Shown::NoBootRegion => {}
+        if !self.closed {
+            return Ok(true);
         }
         if !self.dirty && !(self.is_mounted)() {
             return Ok(false);
@@ -109,17 +90,10 @@ impl<D: BlockDevice> BlockDevice for GuardedDisk<D> {
     }
 
     fn read_blocks(&mut self, lba: u64, buf: &mut [u8]) -> io::Result<()> {
-        // An error, not zeros: those would stay in the caches of macOS.
-        if self.shown == Shown::NoPartition && lba >= self.partition_start {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "the partition is not shown yet",
-            ));
-        }
         self.disk.read_blocks(lba, buf)?;
-        let hidden = self.hidden();
+        let hidden = self.partition_start..self.partition_start + BOOT_REGIONS;
         for (lba, block) in (lba..).zip(buf.chunks_mut(BLOCK_SIZE)) {
-            if hidden.contains(&lba) {
+            if self.closed && hidden.contains(&lba) {
                 block.fill(0);
             }
         }
@@ -181,17 +155,17 @@ mod tests {
         }
     }
 
-    fn disk(shown: Shown) -> GuardedDisk<MemoryDisk> {
-        mountable_disk(shown, Arc::new(AtomicBool::new(true)))
+    fn disk() -> GuardedDisk<MemoryDisk> {
+        mountable_disk(Arc::new(AtomicBool::new(true)))
     }
 
     /// Every sector is filled with its number; sector 0 is an MBR.
-    fn mountable_disk(shown: Shown, mounted: Arc<AtomicBool>) -> GuardedDisk<MemoryDisk> {
+    fn mountable_disk(mounted: Arc<AtomicBool>) -> GuardedDisk<MemoryDisk> {
         let mut bytes: Vec<u8> = (0..32).flat_map(|lba| [lba; BLOCK_SIZE]).collect();
         bytes[454..458].copy_from_slice(&(START as u32).to_le_bytes());
         bytes[510..512].copy_from_slice(&[0x55, 0xaa]);
         let is_mounted = Box::new(move || mounted.load(Ordering::SeqCst));
-        GuardedDisk::new(MemoryDisk(bytes), shown, is_mounted).unwrap()
+        GuardedDisk::new(MemoryDisk(bytes), is_mounted).unwrap()
     }
 
     /// The first byte of every sector, read in one go.
@@ -202,33 +176,20 @@ mod tests {
     }
 
     #[test]
-    fn hides_the_partition_then_only_its_boot_regions() {
-        let mut disk = disk(Shown::NoPartition);
-        let mut expected = vec![0; 32];
-        expected[1] = 1;
+    fn hides_the_boot_regions_once_closed() {
+        let mut disk = disk();
+        let mut expected: Vec<u8> = (0..32).collect();
         assert_eq!(seen(&mut disk), expected);
-        assert!(disk.read_blocks(START, &mut [0; BLOCK_SIZE]).is_err());
 
-        disk.show(Shown::Everything);
-        assert_eq!(seen(&mut disk), (0..32).collect::<Vec<u8>>());
-
-        disk.show(Shown::NoBootRegion);
-        expected.splice(26.., 26..32);
+        disk.close();
+        expected[2..26].fill(0);
         assert_eq!(seen(&mut disk), expected);
-    }
-
-    #[test]
-    fn refuses_every_write_to_a_hidden_partition() {
-        let mut disk = disk(Shown::NoPartition);
-        assert!(disk.write_blocks(START, &[2; BLOCK_SIZE]).is_err());
-        assert!(disk.write_blocks(31, &[0xee; BLOCK_SIZE]).is_err());
-        disk.show(Shown::Everything);
-        assert_eq!(seen(&mut disk), (0..32).collect::<Vec<u8>>());
     }
 
     #[test]
     fn a_hidden_boot_sector_takes_only_the_flags_of_a_mounted_volume() {
-        let mut disk = disk(Shown::NoBootRegion);
+        let mut disk = disk();
+        disk.close();
         let mut dirty = [START as u8; BLOCK_SIZE];
         dirty[106] = 0xaa;
         disk.write_blocks(START, &dirty).unwrap();
@@ -239,19 +200,17 @@ mod tests {
         assert!(disk.write_blocks(1, &[0; 2 * BLOCK_SIZE]).is_err());
         disk.write_blocks(26, &[0xee; BLOCK_SIZE]).unwrap();
 
-        disk.show(Shown::Everything);
-        let mut stored = [0; BLOCK_SIZE];
-        disk.read_blocks(START, &mut stored).unwrap();
-        assert_eq!(stored, dirty);
-        let mut expected: Vec<u8> = (0..32).collect();
-        expected[26] = 0xee;
-        assert_eq!(seen(&mut disk), expected);
+        let stored = &disk.disk.0;
+        assert_eq!(stored[2 * BLOCK_SIZE..3 * BLOCK_SIZE], dirty);
+        assert_eq!(stored[14 * BLOCK_SIZE], 14);
+        assert_eq!(stored[26 * BLOCK_SIZE], 0xee);
     }
 
     #[test]
     fn takes_no_writes_once_unmounted() {
         let mounted = Arc::new(AtomicBool::new(true));
-        let mut disk = mountable_disk(Shown::NoBootRegion, Arc::clone(&mounted));
+        let mut disk = mountable_disk(Arc::clone(&mounted));
+        disk.close();
         let mut flags = [START as u8; BLOCK_SIZE];
         flags[VOLUME_FLAGS] = VOLUME_DIRTY;
         disk.write_blocks(START, &flags).unwrap();
@@ -270,7 +229,8 @@ mod tests {
 
     #[test]
     fn the_partition_table_stays() {
-        let mut disk = disk(Shown::NoBootRegion);
+        let mut disk = disk();
+        disk.close();
         assert!(disk.write_blocks(0, &[0; BLOCK_SIZE]).is_err());
         assert!(disk.write_blocks(1, &[0; BLOCK_SIZE]).is_err());
     }

@@ -11,14 +11,14 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use fuser::{Config, MountOption, SessionACL};
 
 use crate::disk_file::DiskFile;
-use crate::guarded_disk::{GuardedDisk, Shown};
+use crate::guarded_disk::GuardedDisk;
 use crate::mount_listing::{attached_disk, disk_at, disk_of_image, server_socket_at};
 use crate::vault;
 use disk_fs::{DiskFs, IMAGE_NAME, Requests, UnlockedDisk, VaultDisk};
@@ -186,17 +186,12 @@ pub fn on(
     let served = Instant::now();
 
     // Only now: the watcher is a fork that keeps a copy of this process's memory, which must not hold keys.
-    let shown = if protected {
-        Shown::NoPartition
-    } else {
-        Shown::Everything
-    };
     let is_mounted = {
         let folder = folder.clone();
         Box::new(move || run(MOUNT, &[]).is_ok_and(|mounts| disk_at(&mounts, &folder).is_some()))
     };
     let encrypted = vault::unlock(file, password()?.as_bytes())?;
-    let unlocked = GuardedDisk::new(encrypted, shown, is_mounted)?;
+    let unlocked = GuardedDisk::new(encrypted, is_mounted)?;
     let vault_disk = disk.get_or_init(|| Mutex::new(DiskFile::new(unlocked)));
     let unlocked = Instant::now();
 
@@ -205,9 +200,13 @@ pub fn on(
     let mut guard = None;
     let attached = match options.attach {
         Attach::Protected => {
-            let show = |shown| show(vault_disk, &version, shown);
+            let close = || {
+                lock(vault_disk).device().close();
+                // The image has changed, so macOS drops what it kept of it.
+                version.fetch_add(1, Ordering::SeqCst);
+            };
             let (attached, started) =
-                open_protected(folder, image, owner.uid(), owner.gid(), show)?;
+                open_protected(folder, image, owner.uid(), owner.gid(), close)?;
             guard = Some(started);
             attached
         }
@@ -233,9 +232,7 @@ pub fn on(
     session.join()?;
     drop(guard);
     if let Some(disk) = disk.get() {
-        disk.lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .flush()?;
+        lock(disk).flush()?;
     }
     // Drops the keys before `off` sees the work folder disappear and returns.
     drop(disk);
@@ -246,12 +243,8 @@ pub fn on(
     Ok(())
 }
 
-fn show(disk: &Mutex<VaultDisk>, version: &AtomicU64, shown: Shown) {
-    disk.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .device()
-        .show(shown);
-    version.fetch_add(1, Ordering::SeqCst);
+fn lock(disk: &Mutex<VaultDisk>) -> MutexGuard<'_, VaultDisk> {
+    disk.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Fails unless `path` belongs to `uid` and gives no rights to anybody else.
@@ -266,15 +259,15 @@ fn only_ours(path: &Path, uid: u32) -> io::Result<()> {
     Ok(())
 }
 
-/// The process that refuses what others ask of Disk Arbitration for one disk. Ends on drop, or with this process.
+/// The process that refuses what others ask of Disk Arbitration for the disk of one image. Ends on drop, or with this process.
 struct MountGuard(Child);
 
 impl MountGuard {
     /// Returns once it is asked before every mount.
-    fn start(disk: &str) -> io::Result<Self> {
+    fn start(image: &str) -> io::Result<Self> {
         let mut guard = Self(
             Command::new(MOUNT_GUARD)
-                .arg(disk)
+                .arg(image)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()?,
@@ -307,83 +300,70 @@ impl Drop for MountGuard {
 
 /// Attaches `image` and mounts its partition at `folder` so that no other account gets at the files.
 ///
-/// 1. Attach without mounting, while the partition cannot be read. There is no filesystem to offer to others.
-/// 2. Check that only we can open the device nodes. Nothing was shown before.
-/// 3. Have Disk Arbitration refuse to mount or unmount the disk. It would do so for whoever is at the console.
-/// 4. Show the partition and mount it ourselves, without Disk Arbitration.
-/// 5. Hide the boot region: should the volume be unmounted by force, it cannot be mounted again.
+/// 1. Have Disk Arbitration refuse to mount or unmount the disk that will appear. It would do so for whoever is at the
+///    console.
+/// 2. Attach without mounting. The device nodes get the mode of the image, so only we can open them. Check that.
+/// 3. Mount it ourselves, without Disk Arbitration.
+/// 4. Hide the boot region: should the volume be unmounted by force and the guard be gone, it cannot be mounted again.
 fn open_protected(
     folder: &str,
     image: &str,
     uid: u32,
     gid: u32,
-    show: impl Fn(Shown),
+    close: impl Fn(),
 ) -> Result<(String, MountGuard), Box<dyn Error>> {
+    let mut guard = MountGuard::start(image)?;
     let attached = run(DISKUTIL, &["image", "attach", "--noMount", image])?;
     let (disk, partition) = attached_disk(&attached)
         .ok_or_else(|| format!("not a disk with one partition: {attached}"))?;
-    let mount = || -> Result<MountGuard, Box<dyn Error>> {
+    let mut mount = || -> Result<(), Box<dyn Error>> {
         let name = |device: &str| device.trim_start_matches("/dev/").to_owned();
         for node in [name(disk), name(partition)] {
             for node in [format!("/dev/{node}"), format!("/dev/r{node}")] {
                 only_ours(Path::new(&node), uid)?;
             }
         }
-        let mut guard = MountGuard::start(&name(disk))?;
-        let raw = PathBuf::from(format!("/dev/r{}", name(partition)));
-        let shown = Instant::now();
-        show(Shown::Everything);
-        wait_for_boot_sector(&raw, true)?;
-        let visible = Instant::now();
+        let started = Instant::now();
         let (uid, gid) = (uid.to_string(), gid.to_string());
         let how = ["-o", "nobrowse,nodev,nosuid", "-u", &uid, "-g", &gid];
-        let mounted = run(
+        run(
             MOUNT_EXFAT,
             &[&how[..], &["-m", "700", partition, folder]].concat(),
-        );
-        let done = Instant::now();
-        show(Shown::NoBootRegion);
-        mounted?;
-        wait_for_boot_sector(&raw, false)?;
+        )?;
+        let mounted = Instant::now();
+        close();
+        wait_until_hidden(&PathBuf::from(format!("/dev/r{}", name(partition))))?;
         guard.check()?;
         if disk_at(&run(MOUNT, &[])?, Path::new(folder)) != Some(disk) {
             return Err("the volume is not at its folder".into());
         }
         eprintln!(
-            "protected: visible after {} ms, mounted after {} ms, hidden after {} ms",
-            (visible - shown).as_millis(),
-            (done - visible).as_millis(),
-            done.elapsed().as_millis()
+            "protected: mounted after {} ms, hidden after {} ms",
+            (mounted - started).as_millis(),
+            mounted.elapsed().as_millis()
         );
-        Ok(guard)
+        Ok(())
     };
-    match mount() {
-        Ok(guard) => Ok((attached, guard)),
-        Err(e) => {
-            show(Shown::NoPartition);
-            if disk_at(&run(MOUNT, &[])?, Path::new(folder)).is_some() {
-                run(UMOUNT, &["-f", folder])?;
-            }
-            run(HDIUTIL, &["detach", "-force", disk])?;
-            Err(e)
+    if let Err(e) = mount() {
+        if disk_at(&run(MOUNT, &[])?, Path::new(folder)).is_some() {
+            run(UMOUNT, &["-f", folder])?;
         }
+        run(HDIUTIL, &["detach", "-force", disk])?;
+        return Err(e);
     }
+    Ok((attached, guard))
 }
 
-/// Waits until the first sector of the partition `raw` reads as zeros, or as something else if `shown`. The layers
-/// between the device and the server may answer from a cache.
-fn wait_for_boot_sector(raw: &Path, shown: bool) -> io::Result<()> {
+/// Waits until the first sector of the partition `raw` reads as zeros. The layers between the device and the server may
+/// answer from a cache.
+fn wait_until_hidden(raw: &Path) -> io::Result<()> {
     retry(|| {
         let mut sector = [0; 512];
         fs::File::open(raw)?.read_exact(&mut sector)?;
-        if (sector != [0; 512]) == shown {
-            return Ok(());
+        match sector == [0; 512] {
+            true => Ok(()),
+            false => Err(io::Error::other("the boot sector can still be read")),
         }
-        Err(io::Error::other(if shown {
-            "the boot sector does not appear"
-        } else {
-            "the boot sector can still be read"
-        }))
     })
 }
 

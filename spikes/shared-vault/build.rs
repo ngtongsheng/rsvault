@@ -16,7 +16,8 @@ fn main() {
     if cfg!(target_os = "macos") {
         let status = Command::new("clang")
             .args(["-O2", "-Wall", "-Werror", "-framework", "DiskArbitration"])
-            .args(["-framework", "CoreFoundation", "mac/mount-guard.c", "-o"])
+            .args(["-framework", "CoreFoundation", "-framework", "IOKit"])
+            .args(["mac/mount-guard.c", "-o"])
             .arg(&guard)
             .status()
             .expect("clang runs");

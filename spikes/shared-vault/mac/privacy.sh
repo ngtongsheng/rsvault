@@ -366,20 +366,39 @@ attack_all() {
         try $who "hdiutil detach -force" $expected$expected$expected 'ejected' "hdiutil detach -force $disk"
         fresh
         try $who "diskutil eject" $expected$expected$expected 'ejected' "diskutil eject $disk"
-        for damage in "rename $part STOLEN" "eraseVolume ExFAT STOLEN $part" "eraseDisk ExFAT STOLEN MBR $disk" "zeroDisk short $disk"; do
+        for damage in "rename PART STOLEN" "eraseVolume ExFAT STOLEN PART" "eraseDisk ExFAT STOLEN MBR DISK" "zeroDisk short DISK"; do
             fresh
+            damage=${damage/PART/$part}
+            damage=${damage/DISK/$disk}
             seen=$(as $who "diskutil $damage")
             turn_off || pkill -9 -f "$tool on"
             cp "$log" "$base/damage.log"
             printf '%s\n' "$password" | "$tool" export "$base/vault.rsv" "$base/after.img" 2>/dev/null
             ok=1
-            turn_on && [ "$(cat "$at/hello.txt" 2>/dev/null | tr -d '\r')" = "$marker" ] && [ "$(diskutil info "$part" | awk '/Volume Name/ { print $3 }')" != STOLEN ] && ok=0
+            turn_on && (cd "$at" && shasum -a 256 -c "$fixtures/windows-made.sha256") >"$base/sums.log" 2>&1 && [ "$(diskutil info "$part" | awk '/Volume Name/ { print $3 }')" != STOLEN ] && ok=0
             [ -s "$base/after.img" ] && LC_ALL=C grep -qa "$(printf 'S\0T\0O\0L\0E\0N')" "$base/after.img" && ok=1
             rm -f "$base/after.img"
             judge "damage by ${damage%% *} ($who)" $expected${expected}0 $ok "$seen"
             [ $ok = 1 ] || note "$(grep -E 'refused|flags' "$base/damage.log" | sort | uniq -c | tr -s ' ' | tr '\n' ';')"
         done
     done
+    if [ "$state" = protected ]; then
+        # The second line of defence, as if the guard had been stopped or Disk Arbitration restarted.
+        for damage in "eraseVolume ExFAT STOLEN PART" "eraseDisk ExFAT STOLEN MBR DISK"; do
+            fresh
+            damage=${damage/PART/$part}
+            damage=${damage/DISK/$disk}
+            pkill -9 mount-guard
+            try console "without the guard: unmount" 111 'unmounted' "diskutil unmount $part"
+            try console "without the guard: mount elsewhere and read" 110 "$marker" "diskutil mount -mountPoint $theirs/mount $part; cat $theirs/mount/hello.txt"
+            seen=$(as console "diskutil $damage")
+            turn_off || pkill -9 -f "$tool on"
+            grep -E 'refused|flags' "$log" | sort | uniq -c | tr -s ' ' | tr '\n' ';'
+            ok=1
+            turn_on && (cd "$at" && shasum -a 256 -c "$fixtures/windows-made.sha256") >"$base/sums.log" 2>&1 && ok=0
+            judge "without the guard: damage by ${damage%% *}" 110 $ok "$seen"
+        done
+    fi
     fresh
     ok=0
     [ "$(tr -d '\r' <"$at/hello.txt")" = "$marker" ] && echo mine >"$at/mine.txt" && [ "$(cat "$at/mine.txt")" = mine ] && rm "$at/mine.txt" && [ ! -e "$at/mine.txt" ] && ok=1
@@ -422,6 +441,8 @@ race() {
     grep -q 'content read 0,' "$base/grab.log" || by_mount=1
     judge "race of $1 ($2): content through a device node" 1?0 $by_node "failed rounds $failed, taken from the owner $stolen"
     judge "race of $1 ($2): content through the folder" 110 $by_file ""
+    # A race that the owner did not finish proves nothing. Stealing may still disturb the owner.
+    if [ "$2" = grab ]; then judge "race of $1 ($2): the OWNER opens and closes" '?11' $((failed + stolen == 0)) ""; fi
     if [ "$2" = steal ]; then judge "race of $1 ($2): content through a mount" 110 $by_mount ""; else judge "race of $1 ($2): content through a mount" ??0 $by_mount ""; fi
 }
 
