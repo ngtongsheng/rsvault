@@ -191,7 +191,12 @@ pub fn on(
     } else {
         Shown::Everything
     };
-    let unlocked = GuardedDisk::new(vault::unlock(file, password()?.as_bytes())?, shown)?;
+    let is_mounted = {
+        let folder = folder.clone();
+        Box::new(move || run(MOUNT, &[]).is_ok_and(|mounts| disk_at(&mounts, &folder).is_some()))
+    };
+    let encrypted = vault::unlock(file, password()?.as_bytes())?;
+    let unlocked = GuardedDisk::new(encrypted, shown, is_mounted)?;
     let vault_disk = disk.get_or_init(|| Mutex::new(DiskFile::new(unlocked)));
     let unlocked = Instant::now();
 

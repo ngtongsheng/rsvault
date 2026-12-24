@@ -79,6 +79,9 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(contains(github.event.head_commit.message, '[arm]') && '["macos-26-intel", "xcode-27"]' || '["macos-26-intel"]') }}
+        # Side by side, as each takes minutes.
+        part: [attacks plain diskutil, attacks protected, races plain, races protected]
+    name: privacy (${{ matrix.os }}, ${{ matrix.part }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
@@ -90,4 +93,4 @@ jobs:
       - name: Build
         run: cargo build --release --locked
       - name: Attacks from another account
-        run: bash mac/privacy.sh target/release/shared-vault
+        run: bash mac/privacy.sh target/release/shared-vault ${{ matrix.part }}
