@@ -13,8 +13,8 @@ The MSI is the recommended way: it is the only one with the service that turns v
 1. Download `rsvault-<version>-x86_64.msi` from the [Releases page](https://github.com/ngtongsheng/rsvault/releases).
 2. [Verify the download](#verify-the-download).
 3. Run it. The MSI is not code-signed, so Windows SmartScreen warns. If you have checked the file and want to continue, choose "More info", then "Run anyway".
-4. Approve the administrator prompt. There is no setup wizard: only a progress window.
-5. Open a new terminal and run `rsvault`, or open "Vault" from the Start menu. There is no sign-out.
+4. Approve the administrator prompt. There is no setup wizard, only a progress window.
+5. Open a new terminal and run `rsvault`, or open "Vault" from the Start menu. You do not need to sign out.
 
 It installs per machine and:
 
@@ -43,7 +43,7 @@ Neither one has a step that touches your vault files or your vault list. To open
 
 ## Zip
 
-`rsvault-<version>-x86_64.zip` holds a portable `rsvault.exe` without the service and without the window: it is the command line only. `create` and `status` work, but `on` and `off` need the service from the MSI. It does not change `PATH`, so run it as `.\rsvault.exe` from its folder.
+`rsvault-<version>-x86_64.zip` holds a portable `rsvault.exe` without the service and without the window: it is the command line only. `create`, `status` and `delete` work, but `on` and `off` need the service from the MSI. It does not change `PATH`, so run it as `.\rsvault.exe` from its folder.
 
 ## winget
 
@@ -69,7 +69,7 @@ cargo build --release     # target\release\rsvault.exe and rsvault-gui.exe
 
 ## When something goes wrong
 
-**The install fails with error 1603.** v0.1.3 and older fail this way unless installed from an admin prompt, so double-click and `winget install` from a normal session do not work: use v0.1.4 or newer. With a newer version, write a log and search it for `Return value 3`; the reason is above that line.
+**The install fails with error 1603.** v0.1.3 and older fail this way unless installed from an admin prompt, so double-clicking them does not work: use v0.1.4 or newer. With a newer version, write a log and search it for `Return value 3`; the reason is above that line.
 
 ```powershell
 msiexec /i .\rsvault-<version>-x86_64.msi /l*v install.log

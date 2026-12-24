@@ -53,7 +53,7 @@ Click **+ New vault**. There are three steps.
 
 <img src="images/window-new-3.png" width="300" alt="Step 3: password and repeat password">
 
-The box says `CREATING` until the file is written. rsvault writes the whole vault, so the time grows with the size: 64 MB took under a second on the test PC, and 100 GB is about 1,600 times as much writing. The window will not close while it works.
+The box says `CREATING` until the file is written. rsvault writes the whole file, so a large vault takes much longer than a small one: 64 MB took under a second on the test PC, and a 100 GB vault writes about 1,600 times as much. The window will not close while it works.
 
 Command line (it asks for the folder and the password):
 

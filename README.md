@@ -49,7 +49,7 @@ photos     off    -     C:\Users\me\rsvault\photos.rsv     C:\Users\me\rsvault\p
 taxes      off    -     C:\Users\me\rsvault\taxes.rsv      C:\Users\me\rsvault\taxes\
 ```
 
-Turn a vault on (it asks for the password, then opens in Explorer) and off again. This one is called `projects`:
+Turn a vault on (it asks for the password, then opens in Explorer) and off again. This example uses another vault, `projects`, not one of the three above:
 
 ```
 > rsvault on projects
@@ -83,10 +83,9 @@ Vault names are 1 to 32 characters of `a-z`, `0-9` and inner `-`. Pass `--drive 
 
 ## Security
 
-- Protects: a stolen or copied vault file is useless without the password, and other non-administrator accounts cannot open a vault you turned on.
+- Protects: a stolen or copied vault file cannot be read without the password (a weak one can be guessed), and other non-administrator accounts cannot open a vault you turned on.
 - Does not protect: against an administrator, SYSTEM or malware running as you, or against traces left outside the vault (recent files, thumbnails, swap).
 - The data area has no tamper detection, and a few local denial-of-service issues are known.
-- No outside human has reviewed it.
 
 [SECURITY.md](SECURITY.md) lists what is and is not protected, every known limitation and how to report a vulnerability.
 

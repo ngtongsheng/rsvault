@@ -26,7 +26,7 @@ It runs `cargo fmt --check`, `cargo clippy -D warnings` and `cargo test`. If car
 
 ## Security
 
-Report vulnerabilities in `SECURITY.md`, not in a public issue.
+Report vulnerabilities privately, as [SECURITY.md](SECURITY.md#reporting-a-vulnerability) says, not in a public issue.
 
 ## Licence
 

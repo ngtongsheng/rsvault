@@ -37,7 +37,7 @@ reconnect, read back with matching hashes.
 
 ![Four ways to show a vault file as a folder on Windows and why loopback iSCSI was chosen.](architecture/02-mount-options.svg)
 
-*Only loopback iSCSI gives a native NTFS folder with no plaintext on disk and no third-party driver.*
+*Only loopback iSCSI gives a native NTFS folder without writing a decrypted copy to disk and without a third-party driver.*
 
 The available iSCSI crates were young and tested only against Linux initiators, so the target in `src/iscsi/` is our
 own, with no iSCSI library behind it: one connection per session, error recovery level 0, `InitialR2T=Yes`, no digests,
@@ -133,7 +133,7 @@ password (magic, version, tags) run first with their own errors. The Argon2id co
 authenticated, so unlock first bounds them: at most 256 MiB, 3 passes and
 4 lanes, which is what every release has written. The service runs one key derivation at a time.
 
-The master key and the expanded AES schedules sit in page-aligned slots locked into RAM, so they are not paged out.
+The master key and the expanded AES schedules sit in page-aligned slots locked into RAM, so they are not paged out. Hibernation still writes all of memory to disk.
 On drop they are zeroised in place, then unlocked. If locking fails, unlock fails.
 
 XTS gives confidentiality, not integrity: someone who can write the vault file can corrupt or roll back a sector
