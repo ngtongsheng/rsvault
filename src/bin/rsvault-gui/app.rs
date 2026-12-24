@@ -2,12 +2,13 @@
 
 use eframe::egui::{self, ViewportCommand};
 use rsvault::ops;
+use rsvault::ui::theme;
 
 use crate::dialog::{self, Choice};
 use crate::main_screen::{self, Click};
 use crate::state::{Overlay, ViewState};
 use crate::worker::{Command, Worker};
-use crate::{about_screen, create_dialog, drive_letters, prompt_dialog, theme, title_bar};
+use crate::{about_screen, create_dialog, drive_letters, prompt_dialog, title_bar};
 
 pub struct VaultApp {
     state: ViewState,

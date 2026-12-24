@@ -50,8 +50,8 @@ pub fn forget(ctx: &egui::Context, id: Id) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme;
     use eframe::egui::{Context, Event, Key, Modifiers, RawInput, pos2, vec2};
+    use rsvault::ui::theme;
 
     fn frame(ctx: &Context, password: &mut Password, events: Vec<Event>) {
         let input = RawInput {

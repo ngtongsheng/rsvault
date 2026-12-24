@@ -1,6 +1,7 @@
 //! The "New vault" dialog.
 
 use eframe::egui::Ui;
+use rsvault::ui::sizes;
 
 use crate::create_form::CreateForm;
 use crate::dialog::{self, Choice, Inputs};
@@ -17,7 +18,7 @@ pub fn show(ui: &mut Ui, form: &mut CreateForm) -> Option<Choice> {
             ("Size", "size", &mut form.size),
         ] {
             dialog::label(ui, label);
-            let field = dialog::row(ui, dialog::INPUT_HEIGHT);
+            let field = dialog::row(ui, sizes::FIELD_HEIGHT);
             let input = text_field::show(ui, field, dialog::input_id(id), label, text);
             inputs.add(ui, input);
             dialog::gap(ui);
@@ -31,7 +32,7 @@ pub fn show(ui: &mut Ui, form: &mut CreateForm) -> Option<Choice> {
             ("Repeat password", "repeat", &mut form.repeat),
         ] {
             dialog::label(ui, label);
-            let field = dialog::row(ui, dialog::INPUT_HEIGHT);
+            let field = dialog::row(ui, sizes::FIELD_HEIGHT);
             let input = password_field::show(ui, field, dialog::input_id(id), label, password);
             inputs.add(ui, input);
             dialog::gap(ui);

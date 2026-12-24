@@ -4,16 +4,11 @@ use eframe::egui::{
     self, Color32, Id, Key, Margin, Rect, Response, ScrollArea, Sense, Stroke, StrokeKind, Ui,
     UiBuilder, pos2, vec2,
 };
+use rsvault::ui::{Button, sizes, theme};
 
-use crate::{password_field, theme, widgets};
+use crate::password_field;
 
-const PADDING: f32 = 20.0;
 const BODY_PADDING: f32 = 22.0;
-const BORDER: f32 = 3.0;
-const FOOTER_PADDING: f32 = 14.0;
-const FOOTER_BUTTON: f32 = 44.0;
-const FOOTER_GAP: f32 = 12.0;
-pub const INPUT_HEIGHT: f32 = 36.0;
 /// The names of every text input a dialog can have.
 const INPUTS: [&str; 5] = ["password", "new-password", "repeat", "name", "size"];
 
@@ -60,11 +55,11 @@ pub fn show(ui: &mut Ui, action: &str, body: impl FnOnce(&mut Ui) -> Inputs) -> 
         frame,
         0.0,
         theme::WHITE,
-        Stroke::new(BORDER, theme::BLACK),
+        Stroke::new(sizes::RAISED_BORDER, theme::BLACK),
         StrokeKind::Inside,
     );
-    let inner = frame.shrink(BORDER);
-    let footer_top = inner.bottom() - 2.0 * FOOTER_PADDING - FOOTER_BUTTON;
+    let inner = frame.shrink(sizes::RAISED_BORDER);
+    let footer_top = inner.bottom() - 2.0 * sizes::ACTION_MARGIN - sizes::ACTION_HEIGHT;
 
     let area = Rect::from_min_max(inner.min, pos2(inner.right(), footer_top));
     let mut body_ui = ui.new_child(UiBuilder::new().max_rect(area));
@@ -74,7 +69,7 @@ pub fn show(ui: &mut Ui, action: &str, body: impl FnOnce(&mut Ui) -> Inputs) -> 
         .show(&mut body_ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             ui.add_space(BODY_PADDING);
-            let margin = Margin::symmetric(PADDING as i8, 0);
+            let margin = Margin::symmetric(sizes::EDGE_MARGIN as i8, 0);
             let inputs = egui::Frame::NONE.inner_margin(margin).show(ui, body).inner;
             ui.add_space(BODY_PADDING);
             inputs
@@ -98,20 +93,23 @@ pub fn show(ui: &mut Ui, action: &str, body: impl FnOnce(&mut Ui) -> Inputs) -> 
     choice
 }
 
-fn show_footer(ui: &Ui, inner: Rect, top: f32, action: &str) -> Option<Choice> {
+fn show_footer(ui: &mut Ui, inner: Rect, top: f32, action: &str) -> Option<Choice> {
     ui.painter().hline(inner.x_range(), top, theme::ink_line());
 
-    let left = inner.left() + PADDING;
-    let third = (inner.width() - 2.0 * PADDING - FOOTER_GAP) / 3.0;
-    let cancel = Rect::from_min_size(pos2(left, top + FOOTER_PADDING), vec2(third, FOOTER_BUTTON));
-    let confirm = Rect::from_min_size(
-        pos2(cancel.right() + FOOTER_GAP, cancel.top()),
-        vec2(2.0 * third, FOOTER_BUTTON),
+    let left = inner.left() + sizes::EDGE_MARGIN;
+    let third = (inner.width() - 2.0 * sizes::EDGE_MARGIN - sizes::CONTROL_GAP) / 3.0;
+    let cancel = Rect::from_min_size(
+        pos2(left, top + sizes::ACTION_MARGIN),
+        vec2(third, sizes::ACTION_HEIGHT),
     );
-    if widgets::button(ui, cancel, "Cancel", &widgets::OUTLINED, true).clicked() {
+    let confirm = Rect::from_min_size(
+        pos2(cancel.right() + sizes::CONTROL_GAP, cancel.top()),
+        vec2(2.0 * third, sizes::ACTION_HEIGHT),
+    );
+    if ui.place(cancel, Button::outlined("Cancel")).clicked() {
         return Some(Choice::Cancel);
     }
-    if widgets::button(ui, confirm, action, &widgets::SOLID_RED, true).clicked() {
+    if ui.place(confirm, Button::red(action)).clicked() {
         return Some(Choice::Confirm);
     }
     None
@@ -139,12 +137,12 @@ pub fn heading(ui: &mut Ui, title: &str, body: &str) {
 
 pub fn label(ui: &mut Ui, label: &str) {
     text(ui, theme::LABEL, label, theme::BLACK);
-    ui.add_space(6.0);
+    ui.add_space(sizes::LABEL_GAP);
 }
 
 /// The space between one field and the next.
 pub fn gap(ui: &mut Ui) {
-    ui.add_space(14.0);
+    ui.add_space(sizes::FIELD_GAP);
 }
 
 pub fn error(ui: &mut Ui, error: Option<&str>) {

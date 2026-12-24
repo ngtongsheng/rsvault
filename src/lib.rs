@@ -1,5 +1,5 @@
 //! rsvault library. Vault format (`vault`), the block device it exposes (`block`), the loopback iSCSI target
-//! (`iscsi`) and the vault operations (`ops`) behind every front end.
+//! (`iscsi`), the vault operations (`ops`) behind every front end, and the components (`ui`) the window is built from.
 
 mod automount;
 pub mod block;
@@ -14,6 +14,7 @@ mod registry;
 mod server;
 mod service;
 mod storage;
+pub mod ui;
 pub mod vault;
 mod volume_acl;
 

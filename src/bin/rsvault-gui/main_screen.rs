@@ -1,17 +1,16 @@
 //! Headline, status line, the grid of vault boxes and the dropdown of one of them.
 
-use eframe::egui::{Rect, ScrollArea, Sense, Ui, UiBuilder, pos2, vec2};
+use eframe::egui::{Context, Id, Rect, ScrollArea, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
+use rsvault::ui::theme::Tone;
+use rsvault::ui::{Button, Menu, MenuEvent, sizes, theme};
 
-use crate::box_menu::{self, Item};
 use crate::state::{ViewState, is_on};
+use crate::vault_box;
 use crate::vault_box::Face;
-use crate::{theme, title_bar, vault_box, widgets};
 
-const MARGIN: f32 = 20.0;
-const GAP: f32 = 12.0;
 const COLUMNS: usize = 2;
-const FOOTER_BUTTON: f32 = 44.0;
-const FOOTER_MARGIN: f32 = 14.0;
+/// From the top right corner of a box to that of its menu.
+const MENU_OFFSET: Vec2 = vec2(-7.0, 33.0);
 
 pub enum Click {
     Vault(String),
@@ -27,10 +26,10 @@ pub enum Click {
 pub fn show(ui: &mut Ui, view: &ViewState) -> Option<Click> {
     let enabled = !view.has_dialog();
     let window = ui.max_rect();
-    let left = window.left() + MARGIN;
-    let width = window.width() - 2.0 * MARGIN;
+    let left = window.left() + sizes::EDGE_MARGIN;
+    let width = window.width() - 2.0 * sizes::EDGE_MARGIN;
 
-    let top = pos2(left, window.top() + title_bar::HEIGHT + 18.0);
+    let top = pos2(left, window.top() + sizes::TITLE_BAR_HEIGHT + 18.0);
     let headline = theme::HEADLINE.paint(ui.painter(), top, &view.headline(), theme::BLACK, width);
     let note = view.status_line();
     let color = if note.is_error {
@@ -42,15 +41,21 @@ pub fn show(ui: &mut Ui, view: &ViewState) -> Option<Click> {
     let status = theme::STATUS.paint(ui.painter(), status_top, &note.text, color, width);
 
     let new_vault = Rect::from_min_size(
-        pos2(left, window.bottom() - FOOTER_MARGIN - FOOTER_BUTTON),
-        vec2(width, FOOTER_BUTTON),
+        pos2(
+            left,
+            window.bottom() - sizes::ACTION_MARGIN - sizes::ACTION_HEIGHT,
+        ),
+        vec2(width, sizes::ACTION_HEIGHT),
     );
-    let new_vault_clicked =
-        widgets::button(ui, new_vault, "+ New vault", &widgets::OUTLINED, enabled).clicked();
+    let new_vault_clicked = ui
+        .place(new_vault, |ui: &mut Ui| {
+            ui.add_enabled(enabled, Button::black("+ New vault"))
+        })
+        .clicked();
 
     let body = Rect::from_min_max(
         pos2(window.left(), status + 14.0),
-        pos2(window.right(), new_vault.top() - FOOTER_MARGIN),
+        pos2(window.right(), new_vault.top() - sizes::ACTION_MARGIN),
     );
     let click = if view.has_no_vaults() && view.creating().is_none() {
         let text = "A vault is one locked file.\nTurn it on to use it as a folder.";
@@ -75,12 +80,28 @@ fn show_vaults(ui: &mut Ui, body: Rect, view: &ViewState, enabled: bool) -> Opti
         return grid.click;
     };
     // A click on a button of the grid counts before "a click elsewhere".
-    match box_menu::show(ui.ctx(), vault_box, on) {
-        Some(Item::OpenFolder) => Some(Click::OpenFolder(name.to_owned())),
-        Some(Item::Delete) => Some(Click::Delete(name.to_owned())),
-        Some(Item::Dismiss) => grid.click.or(Some(Click::DismissMenu)),
+    match show_menu(ui.ctx(), vault_box, on) {
+        Some(MenuEvent::Picked(Item::OpenFolder)) => Some(Click::OpenFolder(name.to_owned())),
+        Some(MenuEvent::Picked(Item::Delete)) => Some(Click::Delete(name.to_owned())),
+        Some(MenuEvent::Dismissed) => grid.click.or(Some(Click::DismissMenu)),
         None => grid.click,
     }
+}
+
+#[derive(Clone, Copy)]
+enum Item {
+    OpenFolder,
+    Delete,
+}
+
+/// The `···` menu of a vault's box. Only a vault that is on has a folder to open.
+fn show_menu(ctx: &Context, vault_box: Rect, on: bool) -> Option<MenuEvent<Item>> {
+    let mut menu = Menu::new(Id::unique("box-menu"));
+    if on {
+        menu = menu.item(Item::OpenFolder, "Open folder", Tone::Normal);
+    }
+    menu.item(Item::Delete, "Delete", Tone::Danger)
+        .show(ctx, vault_box.right_top() + MENU_OFFSET)
 }
 
 #[derive(Default)]
@@ -93,8 +114,9 @@ struct Grid {
 fn show_grid(ui: &mut Ui, view: &ViewState, enabled: bool) -> Grid {
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let mut grid = Grid::default();
-    let width = (ui.max_rect().width() - 2.0 * MARGIN - GAP) / COLUMNS as f32;
-    ui.add_space(FOOTER_MARGIN);
+    let width =
+        (ui.max_rect().width() - 2.0 * sizes::EDGE_MARGIN - sizes::CONTROL_GAP) / COLUMNS as f32;
+    ui.add_space(sizes::ACTION_MARGIN);
 
     let mut faces: Vec<(Face, bool)> = view
         .vaults()
@@ -125,7 +147,8 @@ fn show_grid(ui: &mut Ui, view: &ViewState, enabled: bool) -> Grid {
             .fold(0.0, f32::max);
         let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         for (column, (face, idle)) in row.iter().enumerate() {
-            let left = area.left() + MARGIN + column as f32 * (width + GAP);
+            let left =
+                area.left() + sizes::EDGE_MARGIN + column as f32 * (width + sizes::CONTROL_GAP);
             let rect = Rect::from_min_size(pos2(left, area.top()), vec2(width, height));
             let responses = vault_box::show(ui, rect, face, enabled && *idle, *idle);
             if responses.vault.gained_focus() {
@@ -134,14 +157,14 @@ fn show_grid(ui: &mut Ui, view: &ViewState, enabled: bool) -> Grid {
             if responses.vault.clicked() {
                 grid.click = Some(Click::Vault(face.name.to_owned()));
             }
-            if responses.menu.clicked() {
+            if responses.menu.is_some_and(|menu| menu.clicked()) {
                 grid.click = Some(Click::Menu(face.name.to_owned()));
             }
             if view.menu() == Some(face.name) {
                 grid.menu_at = Some((rect, face.on));
             }
         }
-        ui.add_space(GAP);
+        ui.add_space(sizes::CONTROL_GAP);
     }
     grid
 }

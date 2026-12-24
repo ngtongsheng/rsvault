@@ -5,8 +5,7 @@ use std::sync::Arc;
 use eframe::egui::{
     self, Align2, Frame, Galley, Id, Rect, Response, Stroke, StrokeKind, TextBuffer, TextEdit, Ui,
 };
-
-use crate::theme;
+use rsvault::ui::{sizes, theme};
 
 /// Draws the input in `rect`. `label` names it for screen readers.
 pub fn show(ui: &mut Ui, rect: Rect, id: Id, label: &str, text: &mut String) -> Response {
@@ -33,9 +32,12 @@ pub fn place(ui: &mut Ui, rect: Rect, id: Id, label: &str, edit: TextEdit<'_>) -
         .text_color(theme::BLACK)
         .align(Align2::LEFT_CENTER)
         .desired_width(f32::INFINITY);
-    let response = ui.put(rect.shrink2(egui::vec2(10.0, 1.0)), edit);
+    let response = ui.put(
+        rect.shrink2(egui::vec2(sizes::FIELD_PADDING, sizes::LINE)),
+        edit,
+    );
     let border = if response.has_focus() {
-        Stroke::new(2.0, theme::BLACK)
+        Stroke::new(sizes::STRONG_LINE, theme::BLACK)
     } else {
         theme::ink_line()
     };

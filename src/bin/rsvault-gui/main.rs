@@ -3,7 +3,6 @@
 
 mod about_screen;
 mod app;
-mod box_menu;
 mod create_dialog;
 mod create_form;
 mod dialog;
@@ -15,13 +14,12 @@ mod password_field;
 mod prompt_dialog;
 mod state;
 mod text_field;
-mod theme;
 mod title_bar;
 mod vault_box;
-mod widgets;
 mod worker;
 
 use eframe::egui;
+use rsvault::ui::theme;
 
 const TITLE: &str = "Vault";
 const WINDOW_SIZE: [f32; 2] = [378.0, 672.0];

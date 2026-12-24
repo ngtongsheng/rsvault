@@ -1,6 +1,7 @@
 //! The "Turn on" and "Delete" dialogs: one vault, its password, go or cancel.
 
 use eframe::egui::Ui;
+use rsvault::ui::sizes;
 
 use crate::dialog::{self, Choice, Inputs};
 use crate::password_field;
@@ -31,7 +32,7 @@ pub fn show(ui: &mut Ui, prompt: &mut Prompt) -> Option<Choice> {
         dialog::heading(ui, &title, body);
         if let Some(password) = &mut prompt.password {
             dialog::label(ui, "Password");
-            let field = dialog::row(ui, dialog::INPUT_HEIGHT);
+            let field = dialog::row(ui, sizes::FIELD_HEIGHT);
             let id = dialog::input_id("password");
             let input = password_field::show(ui, field, id, "Password", password);
             inputs.add(ui, input);
