@@ -198,3 +198,116 @@ fn rt_15_winget_manifests_name_the_release_they_are_filled_from() {
     }
     assert_eq!(manifests, 3);
 }
+
+/// Re-check of the RT-12 fix. A full list drops its oldest connection, so an account that keeps opening new ones pushes
+/// a login out before it has proved the secret. Secure behaviour: the service's own initiator still gets in.
+mod rt_12_flood {
+    use super::*;
+    use rsvault::iscsi::chap;
+    use std::collections::VecDeque;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const IQN: &str = "iqn.2026-12.local.rsvault:flooded";
+    const KEY: &str = "service-only-key";
+    const LOGINS: usize = 20;
+    /// As many as the target keeps waiting.
+    const KEPT_OPEN: usize = 64;
+
+    fn start_target() -> u16 {
+        let listener = bind_loopback(0).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let chap = Chap {
+            username: IQN.to_owned(),
+            secret: Zeroizing::new(KEY.to_owned()),
+        };
+        thread::spawn(move || serve(listener, IQN, "flooded", NoDisk, chap));
+        port
+    }
+
+    /// One login request in the security stage; the reply's keys, or `None` if the target hung up or refused.
+    fn step(stream: &mut TcpStream, transit: bool, keys: &[(&str, &str)]) -> Option<text::Pairs> {
+        let mut login = Pdu::new(opcode::LOGIN_REQUEST);
+        login.set_immediate();
+        login.bhs[1] = if transit { 0x83 } else { 0 };
+        login.bhs[8..14].copy_from_slice(&[0x40, 0, 0, 0, 0, 1]);
+        login.set_u32(16, 1);
+        login.set_u32(24, 1);
+        let keys: Vec<_> = keys
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect();
+        login.data = text::encode(&keys);
+        login.write_to(stream).ok()?;
+        let reply = Pdu::read_from(stream).ok()?;
+        (reply.bhs[36] == 0).then(|| text::parse(&reply.data))
+    }
+
+    /// The service's own login: the right secret, in the three requests CHAP needs.
+    fn chap_login(port: u16) -> Option<()> {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
+        stream.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
+        step(
+            &mut stream,
+            false,
+            &[
+                ("InitiatorName", "iqn.test:client"),
+                ("SessionType", "Normal"),
+                ("TargetName", IQN),
+                ("AuthMethod", "CHAP"),
+            ],
+        )?;
+        let keys = step(&mut stream, false, &[("CHAP_A", "5")])?;
+        let get = |name: &str| keys.iter().find(|(key, _)| key == name).map(|(_, v)| v);
+        let id = get("CHAP_I")?.parse().ok()?;
+        let challenge = chap::decode_hex(get("CHAP_C")?)?;
+        let answer = chap::encode_hex(&chap::response(id, KEY.as_bytes(), &challenge));
+        step(&mut stream, true, &[("CHAP_N", IQN), ("CHAP_R", &answer)])?;
+        Some(())
+    }
+
+    fn logins_that_work(port: u16) -> usize {
+        (0..LOGINS).filter_map(|_| chap_login(port)).count()
+    }
+
+    #[test]
+    #[ignore = "RT-12 reopened"]
+    fn rt_12_a_stream_of_new_connections_does_not_push_out_a_login() {
+        let port = start_target();
+        assert_eq!(
+            logins_that_work(port),
+            LOGINS,
+            "the target answers when idle"
+        );
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let attacker = thread::spawn({
+            let stop = Arc::clone(&stop);
+            move || {
+                let mut open = VecDeque::new();
+                let mut made = 0;
+                while !stop.load(Ordering::Relaxed) {
+                    if let Ok(stream) = TcpStream::connect(("127.0.0.1", port)) {
+                        open.push_back(stream);
+                        made += 1;
+                    }
+                    if open.len() > KEPT_OPEN {
+                        open.pop_front();
+                    }
+                }
+                made
+            }
+        });
+        thread::sleep(Duration::from_millis(200));
+        let started = std::time::Instant::now();
+        let worked = logins_that_work(port);
+        let took = started.elapsed();
+        stop.store(true, Ordering::Relaxed);
+        let made = attacker.join().unwrap();
+        assert_eq!(
+            worked, LOGINS,
+            "RT-12: {worked} of {LOGINS} logins with the right secret got through while one thread opened {made} \
+             connections in {took:?}"
+        );
+    }
+}
