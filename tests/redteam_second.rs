@@ -84,7 +84,6 @@ fn login_is_answered(port: u16) -> bool {
 /// RT-12 residual: any local account can hold every connection of a target without sending a byte, and the service's
 /// own initiator is then dropped. Secure behaviour: a new login is still answered.
 #[test]
-#[ignore = "RT-12 open"]
 fn rt_12_silent_connections_do_not_lock_out_the_initiator() {
     const IQN: &str = "iqn.2026-12.local.rsvault:held";
     /// The most connections v0.3.0 serves at once.
@@ -157,7 +156,6 @@ fn rt_04_unlock_refuses_costs_above_what_any_release_wrote() {
 /// RT-15: the winget manifests name one old release, and the script that fills them changes only the hash. Secure
 /// behaviour: the filled manifests name the release whose SHA256SUMS was given, in all three files.
 #[test]
-#[ignore = "RT-15 open"]
 fn rt_15_winget_manifests_name_the_release_they_are_filled_from() {
     const VERSION: &str = "9.8.7";
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));

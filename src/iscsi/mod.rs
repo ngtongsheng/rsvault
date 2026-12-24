@@ -7,6 +7,7 @@ pub mod pdu;
 mod peer;
 pub mod scsi;
 pub mod text;
+mod unproven;
 
 use std::io::{self, BufReader};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -19,10 +20,8 @@ use crate::block::BlockDevice;
 use chap::Chap;
 use connection::{Connection, Target};
 use peer::PeerReader;
+use unproven::{Place, Unproven};
 
-/// Connections one target serves at once. Windows uses one, plus a short one for discovery; any local account
-/// can connect, and each connection costs a thread.
-const MAX_CONNECTIONS: usize = 16;
 /// How long a peer may hold a connection without proving the CHAP secret.
 const LOGIN_TIME: Duration = Duration::from_secs(10);
 
@@ -78,8 +77,7 @@ fn serve_with<D: BlockDevice + Send + 'static>(
         chap,
     ));
     let device = Arc::new(Mutex::new(device));
-    // Each connection thread holds a clone, dropped however the thread ends, so the count is the clones.
-    let slot = Arc::new(());
+    let unproven = Arc::new(Unproven::default());
     for stream in listener.incoming() {
         let stream = match stream {
             Ok(stream) => stream,
@@ -97,13 +95,10 @@ fn serve_with<D: BlockDevice + Send + 'static>(
         if stop.load(Ordering::SeqCst) {
             return Ok(());
         }
-        if Arc::strong_count(&slot) > MAX_CONNECTIONS {
-            continue;
-        }
-        let (target, device, slot) = (Arc::clone(&target), Arc::clone(&device), Arc::clone(&slot));
+        let place = unproven.admit();
+        let (target, device) = (Arc::clone(&target), Arc::clone(&device));
         thread::spawn(move || {
-            let _slot = slot;
-            if let Err(e) = serve_stream(stream, target, device, login_time) {
+            if let Err(e) = serve_stream(stream, target, device, login_time, place) {
                 eprintln!("connection ended: {e}");
             }
         });
@@ -116,11 +111,12 @@ fn serve_stream<D: BlockDevice>(
     target: Arc<Target>,
     device: Arc<Mutex<D>>,
     login_time: Duration,
+    place: Place,
 ) -> io::Result<()> {
     let peer = stream.peer_addr()?;
     eprintln!("{peer}: connected");
     stream.set_nodelay(true)?;
-    let reader = BufReader::new(PeerReader::new(stream.try_clone()?, login_time)?);
+    let reader = BufReader::new(PeerReader::new(stream.try_clone()?, login_time, place)?);
     Connection::new(reader, stream, target, device)
         .run(|reader| reader.get_mut().lift_deadline())?;
     eprintln!("{peer}: closed");
@@ -131,6 +127,7 @@ fn serve_stream<D: BlockDevice>(
 mod tests {
     use super::connection::tests::{IQN, OneBlock, chap, chap_login, login_request};
     use super::pdu::{Pdu, opcode};
+    use super::unproven::MAX_UNPROVEN;
     use super::*;
     use std::io::{Read, Write};
     use std::time::Instant;
@@ -175,16 +172,26 @@ mod tests {
     }
 
     #[test]
-    fn connections_over_the_cap_are_dropped_until_one_ends() {
+    fn a_full_list_drops_the_oldest_unproven_connection() {
         let connect = start(LONG);
-        let mut held: Vec<_> = (0..MAX_CONNECTIONS).map(|_| connect()).collect();
-        assert!(closes_within(&mut connect(), Duration::from_secs(5)));
+        let mut held: Vec<_> = (0..MAX_UNPROVEN).map(|_| connect()).collect();
         assert!(!closes_within(&mut held[0], Duration::from_millis(100)));
-        held.pop();
-        let give_up = Instant::now() + Duration::from_secs(5);
-        while closes_within(&mut connect(), Duration::from_millis(200)) {
-            assert!(Instant::now() < give_up, "the slot was never freed");
-        }
+        let mut newest = connect();
+        assert!(closes_within(&mut held[0], Duration::from_secs(5)));
+        assert!(!closes_within(&mut held[1], Duration::from_millis(100)));
+        assert!(!closes_within(&mut newest, Duration::from_millis(100)));
+    }
+
+    #[test]
+    fn rt_12_an_authenticated_session_is_never_dropped_for_a_new_one() {
+        let connect = start(LONG);
+        let mut session = connect();
+        chap_login(&mut session);
+        // Answered only after the target has taken the session off the list.
+        ping(&mut session);
+        let mut silent: Vec<_> = (0..=MAX_UNPROVEN).map(|_| connect()).collect();
+        assert!(closes_within(&mut silent[0], Duration::from_secs(5)));
+        ping(&mut session);
     }
 
     #[test]

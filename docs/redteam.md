@@ -319,8 +319,8 @@ Found on 2026-12-22 in the code released as v0.1.0. Fixed after that release.
   `connections_over_the_cap_are_dropped_until_one_ends`, `a_peer_that_trickles_its_login_is_cut_off`,
   `a_discovery_session_keeps_the_deadline`, `an_authenticated_session_may_stay_idle`. Status: fixed; the Microsoft
   initiator works within these limits (smoke test in the elevated run below).
-- Residual: a local user can keep all 16 connections busy and so delay or block an `on`. No data access. See
-  `docs/debt.md`.
+- Residual, closed by the second review (design 1 of batch B): a local user could keep all 16 connections busy and so delay
+  or block an `on`.
 
 ### RT-13 The mount folder is checked on the client's drive letters but mounted on the system's
 - Severity: **high**, conditional as RT-11. Found while fixing RT-11.
@@ -408,7 +408,7 @@ The attacker reported five. Three match known items and keep the old number.
 - Corrected in triage: the attacker expected a newer `SHA256SUMS` to give a manifest that points at the 0.1.4 installer. It does not:
   the script looks for the 0.1.4 file name in the list and stops. The defect is that no newer release can be published with it.
 - Evidence: `cargo test --test redteam_second rt_15 -- --ignored` fails with `rsvault-0.1.4-x86_64.msi not found`. **proven**.
-- Status: open.
+- Status: fixed; see design 2 of batch B.
 
 ## Checked, no finding
 - Vault format: the header tag covers every field, the wrapped key has a fresh salt and nonce, the backup copy cannot be written
@@ -648,7 +648,11 @@ vault can confirm; each has a case, and the code must fail closed and say which 
 
 ### Batch B, in this order
 
-**1. RT-12 residual: silent connections make room.** Status: open.
+**1. RT-12 residual: silent connections make room.** Status: fixed. A full list of 64 unproven connections drops its
+oldest instead of the new one (`src/iscsi/unproven.rs`). Corrected while building: shutting the oldest socket down does not wake
+its blocked read on Windows, so its thread would have lived out the 10 seconds and the number of threads had no bound. Each
+connection now gets a flag, and an unproven one reads without blocking and looks at it every 10 ms. Tests:
+`rt_12_silent_connections_do_not_lock_out_the_initiator`, `rt_12_an_authenticated_session_is_never_dropped_for_a_new_one`.
 - Root cause: connections that have proved nothing count against the same limit as the initiator's, and a new one is the one dropped.
 - Design: keep a list of the connections that have not proved the CHAP secret, oldest first, up to 64. When it is full, shut down the
   oldest socket and accept the new one. A connection leaves the list when its deadline is lifted (the callback in
@@ -661,7 +665,9 @@ vault can confirm; each has a case, and the code must fail closed and say which 
   `iscsi::tests::rt_12_an_authenticated_session_is_never_dropped_for_a_new_one`. The existing
   `connections_over_the_cap_are_dropped_until_one_ends` asserts the old rule: change it to expect the oldest one to be dropped. No case.
 
-**2. RT-15: manifests follow the release.** Status: open.
+**2. RT-15: manifests follow the release.** Status: fixed. The templates hold placeholders and
+`scripts/winget-manifest.ps1` fills version and hash into all three. Test:
+`rt_15_winget_manifests_name_the_release_they_are_filled_from`.
 - Root cause: the version is written in three template files and never replaced.
 - Design: the templates hold the placeholder `0.0.0` in `PackageVersion` and `InstallerUrl`. The script takes the version from the one
   `rsvault-<version>-x86_64.msi` line in `SHA256SUMS`, stops if there is none or more than one, and fills all three files.

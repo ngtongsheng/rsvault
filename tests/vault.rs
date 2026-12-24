@@ -422,6 +422,47 @@ fn unlock_time_at_default_params() {
     println!("unlock median: {:.2?}", runs[runs.len() / 2]);
 }
 
+/// A vault made by the released v0.3.0 (`create --quick --size 8M`, then its own library wrote [`pattern`] to the first
+/// and last sector), cut to the parts that are not zero: header, first sector, last sector and backup header, each
+/// padded to one block. New releases must keep opening it, with the header or the backup alone.
+#[test]
+fn a_vault_made_by_v0_3_0_still_opens_and_reads_back() {
+    const KEPT: &[u8] = include_bytes!("fixtures/v0.3.0-vault.bin");
+    const LEN: usize = 8 << 20;
+    let parts = KEPT.as_chunks::<BLOCK_SIZE>().0;
+    let [header, first, last, backup] = parts else {
+        panic!("fixture holds {} blocks", parts.len());
+    };
+    let mut bytes = vec![0; DATA_OFFSET + LEN + BACKUP_LEN];
+    for (at, part) in [
+        (0, header),
+        (DATA_OFFSET, first),
+        (DATA_OFFSET + LEN - BLOCK_SIZE, last),
+        (DATA_OFFSET + LEN, backup),
+    ] {
+        bytes[at..at + BLOCK_SIZE].copy_from_slice(part);
+    }
+    let vault = TempVault(
+        std::env::temp_dir().join(format!("rsvault-test-{}-v0.3.0.rsv", std::process::id())),
+    );
+
+    for primary_lost in [false, true] {
+        if primary_lost {
+            bytes[..BLOCK_SIZE].fill(0);
+        }
+        fs::write(&vault.0, &bytes).unwrap();
+        let mut device = vault.unlock(PASSWORD).unwrap();
+        assert_eq!(device.primary_header_damaged(), primary_lost);
+        let sectors = device.block_count();
+        assert_eq!(sectors, (LEN / BLOCK_SIZE) as u64);
+        for lba in [0, sectors - 1] {
+            let mut read = vec![0; BLOCK_SIZE];
+            device.read_blocks(lba, &mut read).unwrap();
+            assert_eq!(read, pattern(lba as u8), "sector {lba}");
+        }
+    }
+}
+
 #[test]
 fn unlock_uses_the_handle_not_the_path() {
     let vault = TempVault::create("handle");

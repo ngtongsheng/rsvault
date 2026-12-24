@@ -1,5 +1,5 @@
-# Fills the winget installer manifest from a release's SHA256SUMS and writes the copy to -OutDir.
-# The template in packaging/winget keeps the zero placeholder; the filled copy is never committed.
+# Fills the winget manifests from a release's SHA256SUMS (version and installer hash) and writes copies to -OutDir.
+# The templates in packaging/winget keep the zero placeholders; the filled copies are never committed.
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/winget-manifest.ps1 -Sha256Sums dist/SHA256SUMS
 param(
   [Parameter(Mandatory)][string]$Sha256Sums,
@@ -9,26 +9,26 @@ $ErrorActionPreference = 'Stop'
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $Source = Join-Path $RepoRoot 'packaging\winget'
-$Installer = Join-Path $Source 'ngtongsheng.rsvault.installer.yaml'
 
-$text = Get-Content -LiteralPath $Installer -Raw
-if ($text -notmatch '(?m)^\s*InstallerUrl:\s*(\S+)') {
-  throw 'InstallerUrl not found in the installer manifest'
+$releases = @(foreach ($line in Get-Content -LiteralPath $Sha256Sums) {
+  if ($line -match '^(\S+)\s+\*?rsvault-(\d+\.\d+\.\d+)-x86_64\.msi$') {
+    [pscustomobject]@{ Hash = $Matches[1]; Version = $Matches[2] }
+  }
+})
+if ($releases.Count -ne 1) {
+  throw "expected one rsvault-<version>-x86_64.msi line in $Sha256Sums, found $($releases.Count)"
 }
-$msi = ($Matches[1] -split '/')[-1]
-
-$hash = $null
-foreach ($line in Get-Content -LiteralPath $Sha256Sums) {
-  if ($line -match '^(\S+)\s+\*?(.+)$' -and $Matches[2] -eq $msi) { $hash = $Matches[1] }
-}
-if (-not $hash) { throw "$msi not found in $Sha256Sums" }
-if ($hash -notmatch '^[0-9a-fA-F]{64}$') { throw "hash for $msi is not 64 hex characters" }
-if ($hash -match '^0+$') { throw "hash for $msi is all zeros" }
-
-$filled = $text -replace '(?m)^(\s*InstallerSha256:\s*)"[0-9a-fA-F]{64}"', ('${1}"' + $hash.ToUpperInvariant() + '"')
-if ($filled -eq $text) { throw 'InstallerSha256 line not found in the installer manifest' }
+$hash = $releases[0].Hash
+$version = $releases[0].Version
+if ($hash -notmatch '^[0-9a-fA-F]{64}$') { throw "hash for $version is not 64 hex characters" }
+if ($hash -match '^0+$') { throw "hash for $version is all zeros" }
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-Get-ChildItem -LiteralPath $Source -Filter *.yaml | Copy-Item -Destination $OutDir -Force
-[System.IO.File]::WriteAllText((Join-Path (Resolve-Path -LiteralPath $OutDir) (Split-Path -Leaf $Installer)), $filled)
-(Resolve-Path -LiteralPath $OutDir).Path
+$out = (Resolve-Path -LiteralPath $OutDir).Path
+foreach ($template in Get-ChildItem -LiteralPath $Source -Filter *.yaml) {
+  $text = Get-Content -LiteralPath $template.FullName -Raw
+  if (-not $text.Contains('PackageVersion: 0.0.0')) { throw "no version placeholder in $($template.Name)" }
+  $filled = $text.Replace('0.0.0', $version).Replace('0' * 64, $hash.ToUpperInvariant())
+  [System.IO.File]::WriteAllText((Join-Path $out $template.Name), $filled)
+}
+$out

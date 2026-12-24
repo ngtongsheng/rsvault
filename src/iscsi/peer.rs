@@ -1,46 +1,71 @@
-//! The reading side of one initiator's socket, with a deadline until the peer has proved who it is.
+//! The reading side of one initiator's socket, on probation until the peer has proved who it is.
 
 use std::io::{self, Read};
 use std::net::TcpStream;
+use std::thread;
 use std::time::{Duration, Instant};
+
+use super::unproven::Place;
+
+/// How often a silent unauthenticated peer is looked at again.
+const POLL: Duration = Duration::from_millis(10);
 
 pub struct PeerReader {
     stream: TcpStream,
-    /// When an unauthenticated peer is cut off. One deadline for the whole phase, not a timeout per read, so
-    /// sending a byte now and then does not extend it.
-    deadline: Option<Instant>,
+    /// Set until the peer is authenticated.
+    probation: Option<Probation>,
+}
+
+struct Probation {
+    /// One deadline for the whole phase, not a timeout per read, so sending a byte now and then does not extend it.
+    deadline: Instant,
+    place: Place,
 }
 
 impl PeerReader {
-    /// Reads from `stream` until `allowed` has passed. A peer that stops reading our replies is cut off too.
-    pub fn new(stream: TcpStream, allowed: Duration) -> io::Result<Self> {
-        stream.set_write_timeout(Some(allowed))?;
+    /// Reads from `stream` until `allowed` has passed or `place` is taken by a newer connection. The socket does
+    /// not block meanwhile: Windows lets no other thread wake a blocked read, and a peer that stops reading our
+    /// replies then fails the write at once.
+    pub(super) fn new(stream: TcpStream, allowed: Duration, place: Place) -> io::Result<Self> {
+        stream.set_nonblocking(true)?;
         Ok(Self {
             stream,
-            deadline: Some(Instant::now() + allowed),
+            probation: Some(Probation {
+                deadline: Instant::now() + allowed,
+                place,
+            }),
         })
     }
 
-    /// The peer is authenticated: it may now stay idle for as long as it likes.
+    /// The peer is authenticated: it gives up its place and may stay idle for as long as it likes.
     pub fn lift_deadline(&mut self) -> io::Result<()> {
-        self.deadline = None;
-        self.stream.set_read_timeout(None)?;
-        self.stream.set_write_timeout(None)
+        self.probation = None;
+        self.stream.set_nonblocking(false)
     }
 }
 
 impl Read for PeerReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if let Some(deadline) = self.deadline {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+        let Some(probation) = &self.probation else {
+            return self.stream.read(buf);
+        };
+        loop {
+            if probation.place.is_evicted() {
+                return Err(io::Error::new(
+                    io::ErrorKind::ConnectionAborted,
+                    "not authenticated, and a newer connection needs the place",
+                ));
+            }
+            if Instant::now() >= probation.deadline {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     "not authenticated in time",
                 ));
             }
-            self.stream.set_read_timeout(Some(left))?;
+            match self.stream.read(buf) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => thread::sleep(POLL),
+                result => return result,
+            }
         }
-        self.stream.read(buf)
     }
 }

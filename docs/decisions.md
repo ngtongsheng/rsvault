@@ -163,3 +163,13 @@ What changed in behaviour with the batch A fixes (record and reasons per finding
 - The first `on` connects the disk twice and empties the volume in between. Rejected: taking ownership of what is found and
   repairing its access list, because the path can be swapped for a link while SYSTEM works on it.
 - The log and the list of portals are in `service\` in the install folder, for SYSTEM and Administrators only.
+
+## 2026-12-24 · the oldest silent connection makes room
+A target keeps at most 64 connections that have not proved the CHAP secret and drops the oldest for a new one; the
+initiator's session is not among them. Such a connection is read without blocking and polled every 10 ms, because Windows
+lets no thread wake another's blocked read. Rejected: dropping the new connection, which let any account keep the
+initiator out; `shutdown` on the socket, which leaves the thread waiting.
+
+## 2026-12-24 · winget templates hold no version
+`scripts/winget-manifest.ps1` takes version and hash from the release's `SHA256SUMS`, so the files in
+`packaging/winget/` need no edit per release.
