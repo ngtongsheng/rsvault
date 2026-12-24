@@ -109,7 +109,6 @@ fn headline_never_claims_locked_when_the_state_is_unknown() {
 
     view.apply(Event::Listed(Err(error)));
     assert_eq!(view.headline(), "LIST UNREADABLE");
-    assert!(!view.has_no_vaults());
 }
 
 #[test]

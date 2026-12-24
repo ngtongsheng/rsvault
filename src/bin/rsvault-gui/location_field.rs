@@ -1,16 +1,16 @@
 //! "Show as": a folder, with the place it goes, or a drive letter.
 
 use eframe::egui::Ui;
-use rsvault::ui::{ErrorText, OptionGrid, PathField, Segmented, sizes};
+use rsvault::ui::{Caption, ErrorText, OptionGrid, PathField, Segmented, sizes};
 
 use crate::create_form::{CreateForm, NO_FREE_LETTER, ShowAs};
-use crate::dialog;
 
 const COLUMNS: usize = 7;
 
 /// Returns true when the user asks for the folder picker.
 pub fn show(ui: &mut Ui, form: &mut CreateForm) -> bool {
-    dialog::label(ui, "Show as");
+    ui.add(Caption::new("Show as"));
+    ui.add_space(sizes::LABEL_GAP);
     let switch = Segmented::new("Show as", form.show_as)
         .option(ShowAs::Folder, "Folder")
         .option(ShowAs::Drive, "Drive");

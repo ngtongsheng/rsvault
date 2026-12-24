@@ -15,6 +15,8 @@ pub const EDGE_MARGIN: f32 = 20.0;
 pub const CONTROL_GAP: f32 = 12.0;
 /// Above and below the main buttons at the bottom of a screen or dialog.
 pub const ACTION_MARGIN: f32 = 14.0;
+/// From the title bar to the page title of a screen.
+pub const PAGE_TOP: f32 = 18.0;
 /// Between a label and its field.
 pub const LABEL_GAP: f32 = 6.0;
 /// Between one field and the next.
@@ -28,6 +30,7 @@ pub const TITLE_BAR_HEIGHT: f32 = 40.0;
 /// The main buttons of a screen or dialog.
 pub const ACTION_HEIGHT: f32 = 44.0;
 pub const FIELD_HEIGHT: f32 = 36.0;
+pub const INFO_ROW_HEIGHT: f32 = 40.0;
 pub const SWITCH_HEIGHT: f32 = 34.0;
 pub const OPTION_HEIGHT: f32 = 32.0;
 /// Between the cells of an option grid.

@@ -2,7 +2,7 @@
 
 use eframe::egui::{Context, Id, Rect, ScrollArea, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
 use rsvault::ui::theme::Tone;
-use rsvault::ui::{Button, Menu, MenuEvent, sizes, theme};
+use rsvault::ui::{Button, Menu, MenuEvent, PageTitle, sizes};
 
 use crate::state::{ViewState, is_on};
 use crate::vault_box;
@@ -22,31 +22,47 @@ pub enum Click {
     NewVault,
 }
 
+/// Where the text of a screen goes: below the title bar, inside the side margins.
+pub fn content_rect(window: Rect) -> Rect {
+    Rect::from_min_max(
+        window.min
+            + vec2(
+                sizes::EDGE_MARGIN,
+                sizes::TITLE_BAR_HEIGHT + sizes::PAGE_TOP,
+            ),
+        window.max - vec2(sizes::EDGE_MARGIN, 0.0),
+    )
+}
+
+/// The main button at the bottom of a screen.
+pub fn action_rect(window: Rect) -> Rect {
+    Rect::from_min_max(
+        pos2(
+            window.left() + sizes::EDGE_MARGIN,
+            window.bottom() - sizes::ACTION_MARGIN - sizes::ACTION_HEIGHT,
+        ),
+        window.max - vec2(sizes::EDGE_MARGIN, sizes::ACTION_MARGIN),
+    )
+}
+
 /// The screen ignores input while a dialog covers it.
 pub fn show(ui: &mut Ui, view: &ViewState) -> Option<Click> {
     let enabled = !view.has_dialog();
     let window = ui.max_rect();
-    let left = window.left() + sizes::EDGE_MARGIN;
-    let width = window.width() - 2.0 * sizes::EDGE_MARGIN;
-
-    let top = pos2(left, window.top() + sizes::TITLE_BAR_HEIGHT + 18.0);
-    let headline = theme::HEADLINE.paint(ui.painter(), top, &view.headline(), theme::BLACK, width);
+    let headline = view.headline();
     let note = view.status_line();
-    let color = if note.is_error {
-        theme::RED
+    let tone = if note.is_error {
+        Tone::Danger
     } else {
-        theme::MUTED
+        Tone::Normal
     };
-    let status_top = pos2(left, headline + 4.0);
-    let status = theme::STATUS.paint(ui.painter(), status_top, &note.text, color, width);
+    let title = ui
+        .scope_builder(UiBuilder::new().max_rect(content_rect(window)), |ui| {
+            ui.add(PageTitle::new(&headline).status(&note.text, tone))
+        })
+        .inner;
 
-    let new_vault = Rect::from_min_size(
-        pos2(
-            left,
-            window.bottom() - sizes::ACTION_MARGIN - sizes::ACTION_HEIGHT,
-        ),
-        vec2(width, sizes::ACTION_HEIGHT),
-    );
+    let new_vault = action_rect(window);
     let new_vault_clicked = ui
         .place(new_vault, |ui: &mut Ui| {
             ui.add_enabled(enabled, Button::black("+ New vault"))
@@ -54,17 +70,10 @@ pub fn show(ui: &mut Ui, view: &ViewState) -> Option<Click> {
         .clicked();
 
     let body = Rect::from_min_max(
-        pos2(window.left(), status + 14.0),
+        pos2(window.left(), title.rect.bottom() + sizes::ACTION_MARGIN),
         pos2(window.right(), new_vault.top() - sizes::ACTION_MARGIN),
     );
-    let click = if view.has_no_vaults() && view.creating().is_none() {
-        let text = "A vault is one locked file.\nTurn it on to use it as a folder.";
-        let top = pos2(left, body.top() + 30.0);
-        theme::EMPTY.paint(ui.painter(), top, text, theme::BLACK, width);
-        None
-    } else {
-        show_vaults(ui, body, view, enabled)
-    };
+    let click = show_vaults(ui, body, view, enabled);
     click.or(new_vault_clicked.then_some(Click::NewVault))
 }
 
@@ -143,7 +152,7 @@ fn show_grid(ui: &mut Ui, view: &ViewState, enabled: bool) -> Grid {
     for row in faces.chunks(COLUMNS) {
         let height = row
             .iter()
-            .map(|(face, _)| vault_box::height(ui.painter(), face.name, width))
+            .map(|(face, _)| vault_box::height(ui.painter(), face, width))
             .fold(0.0, f32::max);
         let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         for (column, (face, idle)) in row.iter().enumerate() {

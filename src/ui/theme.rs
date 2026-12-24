@@ -52,7 +52,6 @@ const fn style(family: &'static str, size: f32, line_height: f32) -> TextStyle {
 
 pub const HEADLINE: TextStyle = style(EXTRABOLD, 30.0, 32.0);
 pub const STATUS: TextStyle = style(SEMIBOLD, 12.0, 16.0);
-pub const EMPTY: TextStyle = style(SEMIBOLD, 14.0, 21.0);
 pub const TILE_TITLE: TextStyle = style(EXTRABOLD, 16.0, 20.0);
 pub const TILE_LINE: TextStyle = style(SEMIBOLD, 11.0, 15.0);
 pub const BUTTON: TextStyle = style(SEMIBOLD, 12.0, 16.0);

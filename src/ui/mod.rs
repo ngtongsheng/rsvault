@@ -5,7 +5,8 @@
 //!
 //! - **Shape**: a builder that implements [`Widget`](eframe::egui::Widget). The constructor takes what the component
 //!   cannot do without, methods take the rest: `ui.add(Button::red("Delete"))`. A component that offers a choice, such
-//!   as [`Menu`], [`Segmented`] or [`OptionGrid`], has a `show` method instead.
+//!   as [`Menu`], [`Segmented`] or [`OptionGrid`], has a `show` method instead, and so do [`Dialog`] and
+//!   [`TitleBar`], which hold other things.
 //! - **Size**: a component picks its own height, and fills the available width unless it has a fixed one. To decide the
 //!   size yourself, use `ui.place(rect, component)`: the component then fills exactly `rect`.
 //! - **Result**: widgets return egui's [`Response`](eframe::egui::Response). `show` methods return what was chosen, as
@@ -22,15 +23,19 @@
 
 mod alert;
 mod button;
+mod caption;
 mod choice;
+mod dialog;
 mod error_text;
 mod field;
 mod icon;
 mod icon_button;
+mod info_row;
 mod interaction;
 mod menu;
 mod number_field;
 mod option_grid;
+mod page_title;
 mod password;
 mod password_field;
 mod path_field;
@@ -39,20 +44,26 @@ pub mod sizes;
 mod step_bar;
 mod text_field;
 pub mod theme;
+mod title_bar;
 
 pub use alert::Alert;
 pub use button::Button;
+pub use caption::Caption;
+pub use dialog::{Dialog, DialogEvent};
 pub use error_text::ErrorText;
 pub use field::forget_input;
 pub use icon::Icon;
 pub use icon_button::IconButton;
+pub use info_row::InfoRow;
 pub use interaction::{click_area, focus_ring};
 pub use menu::{Menu, MenuEvent};
 pub use number_field::NumberField;
 pub use option_grid::OptionGrid;
+pub use page_title::PageTitle;
 pub use password::Password;
 pub use password_field::PasswordField;
 pub use path_field::PathField;
 pub use segmented::Segmented;
 pub use step_bar::StepBar;
 pub use text_field::TextField;
+pub use title_bar::{TitleBar, TitleBarEvent};

@@ -79,10 +79,6 @@ impl ViewState {
         }
     }
 
-    pub fn has_no_vaults(&self) -> bool {
-        matches!(&self.list, List::Loaded(vaults) if vaults.is_empty())
-    }
-
     pub fn overlay(&self) -> Option<&Overlay> {
         self.overlay.as_ref()
     }

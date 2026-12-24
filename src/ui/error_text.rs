@@ -1,7 +1,7 @@
 use eframe::egui::accesskit::Role;
-use eframe::egui::{Response, Ui, Widget, vec2};
+use eframe::egui::{Response, Ui, Widget};
 
-use super::interaction::{allocate, describe};
+use super::interaction::text_block;
 use super::theme;
 
 /// Why something was refused or failed, in red.
@@ -18,10 +18,6 @@ impl<'a> ErrorText<'a> {
 
 impl Widget for ErrorText<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
-        let width = ui.available_width();
-        let galley = theme::ERROR.layout(ui.painter(), self.text, theme::RED, width);
-        let rect = allocate(ui, vec2(width, galley.size().y));
-        ui.painter().galley(rect.min, galley, theme::RED);
-        describe(ui, rect, Role::Alert, self.text)
+        text_block(ui, theme::ERROR, self.text, theme::RED, Role::Alert)
     }
 }

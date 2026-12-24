@@ -27,9 +27,11 @@ pub struct Responses {
     pub menu: Option<Response>,
 }
 
-pub fn height(painter: &Painter, name: &str, width: f32) -> f32 {
-    let name = theme::TILE_TITLE.layout(painter, name, theme::BLACK, width - 2.0 * PADDING);
-    let text = name.size().y + LINE_GAP + 15.0;
+pub fn height(painter: &Painter, face: &Face, width: f32) -> f32 {
+    let inner = width - 2.0 * PADDING;
+    let name = theme::TILE_TITLE.layout(painter, face.name, theme::BLACK, inner);
+    let line = theme::TILE_LINE.layout(painter, &face.line, theme::BLACK, inner);
+    let text = name.size().y + LINE_GAP + line.size().y;
     (MENU_HEIGHT + text + PADDING).max(MIN_HEIGHT)
 }
 

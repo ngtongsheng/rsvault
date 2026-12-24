@@ -1,51 +1,47 @@
 //! About: what this is, its version and license.
 
-use eframe::egui::{Key, Rect, Ui, pos2, vec2};
-use rsvault::ui::{Button, sizes, theme};
+use eframe::egui::{Key, Rect, Ui, UiBuilder, pos2, vec2};
+use rsvault::ui::{Button, InfoRow, PageTitle, sizes, theme};
 
-const ROW_HEIGHT: f32 = 40.0;
+use crate::main_screen::{action_rect, content_rect};
+
+/// The heading under the rows, with the space above it.
 const MADE_HEIGHT: f32 = 38.0;
+/// From the end of the text to the button.
+const BOTTOM_SPACE: f32 = 40.0;
 
 /// Returns true when the user goes back.
 pub fn show(ui: &mut Ui) -> bool {
-    let window = ui.max_rect();
-    let left = window.left() + sizes::EDGE_MARGIN;
-    let width = window.width() - 2.0 * sizes::EDGE_MARGIN;
-    let painter = ui.painter();
+    let content = content_rect(ui.max_rect());
+    let (left, width) = (content.left(), content.width());
 
-    let top = pos2(left, window.top() + sizes::TITLE_BAR_HEIGHT + 40.0);
-    let title = theme::DISPLAY.paint(painter, top, "Vault", theme::BLACK, width);
+    let title = ui
+        .scope_builder(UiBuilder::new().max_rect(content), |ui| {
+            ui.add(PageTitle::large("Vault"))
+        })
+        .inner;
     theme::LEAD.paint(
-        painter,
-        pos2(left, title + 10.0),
+        ui.painter(),
+        pos2(left, title.rect.bottom() + 10.0),
         "Password-locked vault files for Windows.",
         theme::BLACK,
         width,
     );
 
-    let back = Rect::from_min_size(
-        pos2(
-            left,
-            window.bottom() - sizes::ACTION_MARGIN - sizes::ACTION_HEIGHT,
-        ),
-        vec2(width, sizes::ACTION_HEIGHT),
-    );
+    let back = action_rect(ui.max_rect());
     let rows = [
         ("Version", env!("CARGO_PKG_VERSION")),
         ("License", "MIT OR Apache-2.0"),
     ];
-    let mut y = back.top() - 40.0 - MADE_HEIGHT - rows.len() as f32 * ROW_HEIGHT;
-    painter.hline(left..=left + width, y, theme::ink_line());
-    for (name, value) in rows {
-        theme::ROW.paint(painter, pos2(left, y + 13.0), name, theme::BLACK, width);
-        let value = theme::ROW.layout(painter, value, theme::BLACK, width);
-        let right = pos2(left + width - value.size().x, y + 13.0);
-        painter.galley(right, value, theme::BLACK);
-        y += ROW_HEIGHT;
-        painter.hline(left..=left + width, y, theme::ink_line());
+    let mut y =
+        back.top() - BOTTOM_SPACE - MADE_HEIGHT - rows.len() as f32 * sizes::INFO_ROW_HEIGHT;
+    for (index, (name, value)) in rows.into_iter().enumerate() {
+        let row = Rect::from_min_size(pos2(left, y), vec2(width, sizes::INFO_ROW_HEIGHT));
+        ui.place(row, InfoRow::new(name, value).first(index == 0));
+        y = row.bottom();
     }
     theme::SUBTITLE.paint(
-        painter,
+        ui.painter(),
         pos2(left, y + 16.0),
         "Made with Rust",
         theme::BLACK,

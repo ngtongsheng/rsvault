@@ -3,10 +3,11 @@
 use eframe::egui::accesskit::Role;
 use eframe::egui::{
     Color32, CursorIcon, Id, Painter, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2,
-    WidgetInfo,
+    WidgetInfo, vec2,
 };
 
 use super::sizes;
+use super::theme::TextStyle;
 
 /// Between a control and its focus ring.
 const RING_GAP: f32 = 2.0;
@@ -26,6 +27,21 @@ pub(super) fn describe(ui: &mut Ui, rect: Rect, role: Role, label: &str) -> Resp
     let response = ui.interact(rect, id, Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(role, ui.is_enabled(), label));
     response
+}
+
+/// A wrapped block of text that fills the width and is only read.
+pub(super) fn text_block(
+    ui: &mut Ui,
+    style: TextStyle,
+    text: &str,
+    color: Color32,
+    role: Role,
+) -> Response {
+    let width = ui.available_width();
+    let galley = style.layout(ui.painter(), text, color, width);
+    let rect = allocate(ui, vec2(width, galley.size().y));
+    ui.painter().galley(rect.min, galley, color);
+    describe(ui, rect, role, text)
 }
 
 /// The keyboard focus outline, just outside `rect`.
