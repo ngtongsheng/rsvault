@@ -2,7 +2,7 @@
 
 Password-locked vault files for Windows: one encrypted file that appears as a normal folder or drive while it is on, and is only an opaque file when it is off.
 
-> **Beta.** v0.2.0 has had no outside human review, and the vault format and the command line may change before 1.0. Keep backups and do not rely on it for secrets whose loss would be serious. See [SECURITY.md](SECURITY.md) for what it does and does not protect against.
+> **Beta.** v0.3.0 has had no outside human review, and the vault format and the command line may change before 1.0. Keep backups and do not rely on it for secrets whose loss would be serious. See [SECURITY.md](SECURITY.md) for what it does and does not protect against.
 
 ## What it looks like
 
@@ -77,7 +77,7 @@ Vault names are 1 to 32 characters of `a-z`, `0-9` and inner `-`. Pass `--drive 
 Open "Vault" from the Start menu to do the everyday tasks without a terminal. It works on the same vault list as `rsvault`, and ships only in the MSI, from v0.2.0.
 
 - Each vault is a box. Click a locked box and enter its password to turn it on; click an on box to turn it off.
-- **+ New vault** asks for a name, a size, a folder or a drive letter, and a password. The new file is always filled with random data.
+- **+ New vault** asks in three steps: a name and a size, then a folder or a drive letter, then a password. The size is a number with MB, GB or TB, at least 8 MB. The new file is always filled with random data.
 - The `···` menu of a box deletes the vault (with its password) and, while it is on, opens its folder.
 - **Closing the window leaves vaults on.** Turn them off first if you want them locked.
 

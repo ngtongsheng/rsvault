@@ -134,3 +134,18 @@ keeps screens, state and the worker. The gallery and the window use the same cod
 use yet raises no dead-code lint. The gallery is a Cargo example, `examples/gallery/`: `clippy --all-targets` checks it
 and it never ships in the MSI. Rejected: components inside the binary; a hidden gallery flag in the shipped exe; a
 separate crate before a second app needs one.
+
+## 2026-12-24 · New vault is a three-step wizard
+Name and size, then folder or drive, then password. Each step checks only its own fields and shows its own error, and
+going back keeps what was typed. Rejected: one long dialog.
+- Escape does what the left button does: cancel on the first step, one step back on the later ones. A held Escape acts
+  once. Rejected: Escape always closes.
+- `Create` checks all steps again and opens the first that fails, as the command line can take the name while the dialog
+  is open. Rejected: showing that error on the last step.
+- A creation that fails in the background returns to the last step with the error and empty passwords. Name, size and
+  place are kept. Rejected: starting over at the first step.
+
+## 2026-12-24 · the window's size units are binary
+The size is a whole number plus `MB`, `GB` or `TB`, at least 8 MB. They are the units the command line calls `M`, `G` and
+`T`, so `1 GB` in the window is `--size 1G` (1024 MB), and the size shown on a vault's box is the number that was typed.
+Rejected: decimal units, which would make the window and the command line disagree; free text such as `64M`.

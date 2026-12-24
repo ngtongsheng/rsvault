@@ -1,7 +1,7 @@
 # Owner-run MSI install/uninstall test for rsvault. Run from a normal (non-elevated) PowerShell window:
 # see docs/msi-install-owner.md. Accept UAC prompts for the MSI install/uninstall and the group edit.
 param(
-    [string]$Msi = 'target\wix\rsvault-0.2.0-x86_64.msi',
+    [string]$Msi = 'target\wix\rsvault-0.3.0-x86_64.msi',
     [string]$LogPath = (Join-Path $env:TEMP 'rsvault-msi-install-test.log')
 )
 
