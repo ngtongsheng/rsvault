@@ -26,8 +26,15 @@ pub(super) fn group<R>(
     add(&group, rect, id)
 }
 
-/// One option: black when selected, else outlined.
-pub(super) fn cell(ui: &Ui, rect: Rect, id: Id, label: &str, selected: bool) -> Response {
+/// One option: black when selected, else outlined. Only what is inside `shown` is painted.
+pub(super) fn cell(
+    ui: &Ui,
+    rect: Rect,
+    shown: Rect,
+    id: Id,
+    label: &str,
+    selected: bool,
+) -> Response {
     let response = ui.interact(rect, id, Sense::click());
     response
         .widget_info(|| WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), selected, label));
@@ -37,7 +44,7 @@ pub(super) fn cell(ui: &Ui, rect: Rect, id: Id, label: &str, selected: bool) -> 
     } else {
         Button::outlined(label)
     };
-    button.paint(ui, rect, &response);
+    button.paint(&ui.painter().with_clip_rect(shown), rect, &response);
     response
 }
 

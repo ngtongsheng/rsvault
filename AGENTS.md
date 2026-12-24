@@ -8,7 +8,9 @@ binaries. Dual licensed MIT OR Apache-2.0. Repository: https://github.com/ngtong
 | Path | Holds |
 |---|---|
 | `src/main.rs`, `src/cli.rs`, `src/output.rs`, `src/console.rs` | the CLI: clap commands, JSON and human output, exit codes, prompts |
-| `src/bin/rsvault-gui/` | the Vault window (`rsvault-gui.exe`, egui): view state, screens, dialogs, password field |
+| `src/bin/rsvault-gui/` | the Vault window (`rsvault-gui.exe`, egui): view state, screens, dialogs, the vault box, the worker |
+| `src/ui/` | `rsvault::ui`: the components the window is built from, with their tokens and the password field; nothing about vaults |
+| `examples/gallery/` | every component in every state (`cargo run --example gallery`); never shipped |
 | `src/ops/` | status, create, on, off and delete, shared by the CLI and the window; prints and prompts nothing |
 | `src/vault/` | vault file format, Argon2id key derivation, AES-256-XTS sectors, page-locked keys |
 | `src/iscsi/` | the loopback iSCSI target, including one-way CHAP (`chap.rs`) |
@@ -39,6 +41,7 @@ binaries. Dual licensed MIT OR Apache-2.0. Repository: https://github.com/ngtong
 - `README.md`: install and use. `SECURITY.md`: what is and is not protected, known limitations, how to report.
 - `docs/architecture.md`: how it works. `docs/format.md`: the vault file layout.
 - `docs/agents.md`: driving rsvault without a human (`--json`, exit codes).
+- `docs/ui.md`: the components and how to add one; pictures of the gallery in `docs/images/`.
 - `docs/decisions.md`: behaviour decisions. `docs/debt.md`: known shortcuts. `docs/redteam.md`: the attacker-style review.
 - `docs/bench.md`, `docs/bench-owner.md`, `docs/two-vaults-owner.md`, `docs/msi-install-owner.md`: measurements and the
   maintainer-run scripts that need an installed build.

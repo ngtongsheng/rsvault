@@ -1,6 +1,7 @@
 use eframe::egui::{Rect, Ui, vec2};
 
-use super::{choice, sizes};
+use super::interaction::focus_ring;
+use super::{choice, sizes, theme};
 
 /// A switch: two or more options side by side, one of them selected.
 #[must_use = "call `show`"]
@@ -30,15 +31,34 @@ impl<'a, T: Copy + PartialEq> Segmented<'a, T> {
     pub fn show(self, ui: &mut Ui) -> Option<T> {
         let size = vec2(ui.available_width(), sizes::SWITCH_HEIGHT);
         choice::group(ui, self.label, size, |ui, area, id| {
-            let cell = vec2(area.width() / self.options.len() as f32, area.height());
+            // A cell reaches over its neighbour by a line, rounded up to whole pixels, and paints nothing there: the
+            // one line between two cells is the neighbour's. Painting under it would show through a disabled cell.
+            let scale = ui.pixels_per_point();
+            let line = (sizes::LINE * scale).ceil() / scale;
+            let count = self.options.len();
+            let step = (area.width() - line) / count as f32;
+            let edge = |index: usize| ((area.left() + index as f32 * step) * scale).round() / scale;
             let mut picked = None;
+            let mut focused = None;
             for (index, &(value, label)) in self.options.iter().enumerate() {
-                let min = area.min + vec2(index as f32 * cell.x, 0.0);
-                let rect = Rect::from_min_size(min, cell);
+                let across = edge(index)..=edge(index + 1) + line;
+                let rect = Rect::from_x_y_ranges(across, area.y_range());
+                let mut shown = Rect::EVERYTHING;
+                if index + 1 < count {
+                    shown.max.x = edge(index + 1);
+                }
                 let selected = value == self.selected;
-                if choice::cell(ui, rect, id.with(label), label, selected).clicked() {
+                let response = choice::cell(ui, rect, shown, id.with(label), label, selected);
+                if response.clicked() {
                     picked = Some(value);
                 }
+                if response.has_focus() {
+                    focused = Some((rect, response));
+                }
+            }
+            // Drawn again on top, as the cell to the right covers one side of it.
+            if let Some((rect, response)) = focused {
+                focus_ring(ui.painter(), rect, &response, theme::RED);
             }
             picked
         })

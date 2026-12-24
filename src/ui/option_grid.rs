@@ -49,7 +49,9 @@ impl<'a, T: Copy + PartialEq> OptionGrid<'a, T> {
                 let row = (index / self.columns) as f32;
                 let rect = Rect::from_min_size(area.min + vec2(column, row) * step, cell);
                 let selected = self.selected == Some(*value);
-                if choice::cell(ui, rect, id.with(label), label, selected).clicked() {
+                let response =
+                    choice::cell(ui, rect, Rect::EVERYTHING, id.with(label), label, selected);
+                if response.clicked() {
                     picked = Some(*value);
                 }
             }

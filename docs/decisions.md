@@ -127,3 +127,10 @@ The typed characters live in one wiped-on-drop buffer that never reallocates, an
 bullets, so its undo history and layout hold no password. Text in winit's and egui's input events (keys, paste, IME),
 text set through accessibility and the Windows clipboard are not wiped: that needs changes inside those libraries, and
 malware running as the user is already outside what rsvault protects against.
+
+## 2026-12-24 · components are a library module, the gallery is an example
+The window's controls live in the public module `rsvault::ui`, one file each, and know nothing about vaults; the binary
+keeps screens, state and the worker. The gallery and the window use the same code, and a component the window does not
+use yet raises no dead-code lint. The gallery is a Cargo example, `examples/gallery/`: `clippy --all-targets` checks it
+and it never ships in the MSI. Rejected: components inside the binary; a hidden gallery flag in the shipped exe; a
+separate crate before a second app needs one.

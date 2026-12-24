@@ -40,14 +40,10 @@ impl Widget for InfoRow<'_> {
         }
         painter.hline(rect.x_range(), rect.bottom(), theme::ink_line());
         let top = rect.top() + TEXT_TOP;
-        theme::ROW.paint(
-            painter,
-            pos2(rect.left(), top),
-            self.label,
-            theme::BLACK,
-            width,
-        );
-        let value = theme::ROW.layout(painter, self.value, theme::BLACK, width);
+        let label = theme::ROW.layout(painter, self.label, theme::BLACK, width);
+        let room = width - label.size().x - sizes::CONTROL_GAP;
+        let value = theme::ROW.layout_line(painter, self.value, theme::BLACK, room);
+        painter.galley(pos2(rect.left(), top), label, theme::BLACK);
         let right = pos2(rect.right() - value.size().x, top);
         painter.galley(right, value, theme::BLACK);
         let name = format!("{}: {}", self.label, self.value);
