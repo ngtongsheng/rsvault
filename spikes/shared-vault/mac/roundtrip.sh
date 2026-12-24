@@ -35,6 +35,7 @@ limit() {
     pid=$!
     while kill -0 "$pid" 2>/dev/null; do
         if [ "$ticks" -ge $((seconds * 10)) ]; then
+            disown "$pid"
             kill -9 "$pid" 2>/dev/null || true
             return 124
         fi
@@ -119,7 +120,7 @@ cat "$log"
 [ -n "$(leftovers)" ] || fail "the leftover check sees nothing while the vault is on"
 leftovers
 mount | grep -F "$mnt"
-hdiutil info
+hdiutil info | sed -n '/^image-path .*disk\.img$/,$p'
 ls -la "$mnt"
 (cd "$mnt" && shasum -a 256 -c "$fixtures/windows-made.sha256")
 
@@ -194,41 +195,67 @@ echo "plain read: $(dd if="$mnt/big.bin" of=/dev/null bs=1048576 2>&1 | tail -1)
 hdiutil detach "$(awk 'NR == 1 { print $1 }' "$work/plain.log")" >/dev/null
 no_leftovers
 
-for option in '' --watcher; do
-    step "Server killed while on ${option:-(no watcher)}"
+# killed_vault [option]: opens a copy of the vault, writes one file through to it and kills the server.
+killed_vault() {
     cp "$work/vault.rsv" "$work/killed.rsv"
-    # shellcheck disable=SC2086
-    turn_on "$work/killed.rsv" $option
+    turn_on "$work/killed.rsv" "$@"
+    local before
     before=$(flushes)
     dd if="$source/from-mac.txt" of="$mnt/synced.txt" conv=fsync 2>/dev/null
     echo "flushes: $before before an fsync, $(flushes) after"
-    (
-        cd /
-        kill -9 "$server"
-    )
-    wait "$server" 2>/dev/null || true
+    disown "$server"
+    kill -9 "$server"
     server=
     sleep 3
-    echo "left behind:"
-    leftovers 2>&1 &
-    listing=$!
-    for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$listing" 2>/dev/null && sleep 0.5; done
-    if kill -0 "$listing" 2>/dev/null; then echo "listing the leftovers HUNG"; fi
-    try 15 "list the folder" ls "$mnt"
-    try 15 "read a file" cat "$mnt/pattern.bin"
-    try 15 "write a file" cp "$source/from-mac.txt" "$mnt/after-kill.txt"
-    try 15 "list the NFS mount" ls "$(hdiutil info | sed -n 's|^image-path *: \(.*\)/disk.img$|\1|p' | head -1)"
-    try 90 "off" "$tool" off "$mnt"
-    try 90 "off --force" "$tool" off --force "$mnt"
-    sleep 1
-    left=$(leftovers)
-    echo "left after off --force: ${left:-nothing}"
+}
+
+# recovered: the cleanup left nothing, and the vault opens again with what was synced.
+recovered() {
+    no_leftovers
     turn_on "$work/killed.rsv"
-    cmp "$source/from-mac.txt" "$mnt/synced.txt" && echo "the file synced before the kill is there"
+    cmp "$source/from-mac.txt" "$mnt/synced.txt"
+    echo "the file synced before the kill is there"
     (cd "$mnt" && shasum -a 256 -c "$out/mac-written.sha256")
     turn_off
     no_leftovers
-done
+}
+
+step "Server killed, cleaned up at once"
+killed_vault
+try 90 "off --force" "$tool" off --force "$mnt"
+recovered
+
+step "Server killed, folder used before the cleanup"
+killed_vault
+try 15 "hdiutil info" hdiutil info
+try 15 "list the folder" ls "$mnt"
+try 15 "read a file" cat "$mnt/pattern.bin"
+try 15 "write a file" cp "$source/from-mac.txt" "$mnt/after-kill.txt"
+try 90 "off --force" "$tool" off --force "$mnt"
+recovered
+
+step "Server killed with a watcher"
+killed_vault --watcher
+mount | grep -E 'shared-vault|roundtrip' || true
+try 15 "hdiutil info" hdiutil info
+try 15 "list the folder" ls "$mnt"
+try 15 "read a file" cat "$mnt/pattern.bin"
+try 15 "write a file" cp "$source/from-mac.txt" "$mnt/after-kill.txt"
+try 90 "off --force" "$tool" off --force "$mnt"
+recovered
+
+# Last, and allowed to fail: macOS 27 calls hdiutil attach deprecated and names this as its replacement.
+step "Attached with diskutil instead of hdiutil"
+diskutil image attach --help 2>&1 | head -30 || true
+with_diskutil() {
+    turn_on "$work/vault.rsv" --diskutil
+    cat "$log"
+    mount | grep -F "$mnt"
+    (cd "$mnt" && shasum -a 256 -c "$out/mac-written.sha256") || fail "hashes"
+    turn_off
+    no_leftovers
+}
+if (with_diskutil); then echo "diskutil works"; else echo "diskutil does NOT work"; fi
 
 rm -r "$work"
 step "Done"

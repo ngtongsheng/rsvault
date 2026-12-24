@@ -25,7 +25,7 @@ use zeroize::Zeroizing;
 const USAGE: &str = "usage: shared-vault import [--dense] <image> <vault>
        shared-vault export <vault> <image>
        shared-vault info <vault>
-       shared-vault on [--watcher] <vault> <folder>   (macOS, serves until off)
+       shared-vault on [--watcher] [--diskutil] <vault> <folder>   (macOS, serves until off)
        shared-vault off [--force] <folder>            (macOS, no password)
 The password is the first line of stdin.";
 
@@ -69,10 +69,16 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         #[cfg(target_os = "macos")]
-        ["on", vault, folder] => mac::on(Path::new(vault), Path::new(folder), false, password),
-        #[cfg(target_os = "macos")]
-        ["on", "--watcher", vault, folder] => {
-            mac::on(Path::new(vault), Path::new(folder), true, password)
+        ["on", flags @ .., vault, folder] => {
+            let mut options = mac::Options::default();
+            for flag in flags {
+                match *flag {
+                    "--watcher" => options.watcher = true,
+                    "--diskutil" => options.diskutil = true,
+                    _ => return Err(USAGE.into()),
+                }
+            }
+            mac::on(Path::new(vault), Path::new(folder), options, password)
         }
         #[cfg(target_os = "macos")]
         ["off", folder] => mac::off(Path::new(folder), false),

@@ -21,11 +21,15 @@ use crate::vault;
 use disk_fs::{DiskFs, IMAGE_NAME, Requests, UnlockedDisk};
 
 const HDIUTIL: &str = "/usr/bin/hdiutil";
+const DISKUTIL: &str = "/usr/sbin/diskutil";
 const MOUNT: &str = "/sbin/mount";
 const UMOUNT: &str = "/sbin/umount";
 /// How long `off` retries an unmount and then waits for the server to end.
 const END_TIMEOUT: Duration = Duration::from_secs(20);
 const END_STEP: Duration = Duration::from_millis(50);
+
+/// File in the work folder that holds the path of the server's socket.
+const SOCKET_NOTE: &str = "socket";
 
 /// The server's own folder, closed to other accounts; the NFS mount is in it. Removed on drop.
 struct WorkFolder(PathBuf);
@@ -49,17 +53,32 @@ impl WorkFolder {
     fn nfs(&self) -> PathBuf {
         self.0.join("nfs")
     }
+
+    /// Notes where fuser put its socket, so that `off --force` can remove it once the mount table no longer tells.
+    fn note_socket(&self) -> io::Result<()> {
+        let socket = server_socket(&run(MOUNT, &[])?, &self.nfs())
+            .ok_or_else(|| io::Error::other("the NFS mount is not in the mount table"))?;
+        fs::write(self.0.join(SOCKET_NOTE), text(&socket)?)
+    }
 }
 
 impl Drop for WorkFolder {
     fn drop(&mut self) {
-        // `remove_dir`, never recursive: a mount that is still there must not be emptied.
-        for path in [self.nfs(), self.0.clone()] {
-            if let Err(e) = fs::remove_dir(&path) {
-                eprintln!("could not remove {}: {e}", path.display());
-            }
+        if let Err(e) = remove_work_folder(&self.0) {
+            eprintln!("could not remove {}: {e}", self.0.display());
         }
     }
+}
+
+/// `remove_dir`, never recursive: a mount that is still there must not be emptied.
+fn remove_work_folder(work: &Path) -> io::Result<()> {
+    fs::remove_dir(work.join("nfs"))?;
+    match fs::remove_file(work.join(SOCKET_NOTE)) {
+        // The mount failed before there was a socket to note.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        removed => removed?,
+    }
+    fs::remove_dir(work)
 }
 
 fn run(program: &str, args: &[&str]) -> io::Result<String> {
@@ -89,12 +108,19 @@ fn absolute(folder: &Path) -> io::Result<PathBuf> {
     }
 }
 
-/// Opens `vault` at the existing empty `folder` and serves it until `off`. With `watcher`, a second process
-/// unmounts the NFS mount if this one dies.
+#[derive(Clone, Copy, Default)]
+pub struct Options {
+    /// A second process unmounts the NFS mount if this one dies.
+    pub watcher: bool,
+    /// Attach with `diskutil image attach`, which macOS 27 asks for in place of `hdiutil attach`.
+    pub diskutil: bool,
+}
+
+/// Opens `vault` at the existing empty `folder` and serves it until `off`.
 pub fn on(
     vault: &Path,
     folder: &Path,
-    watcher: bool,
+    options: Options,
     password: impl FnOnce() -> io::Result<zeroize::Zeroizing<String>>,
 ) -> Result<(), Box<dyn Error>> {
     let folder = absolute(folder)?;
@@ -118,10 +144,11 @@ pub fn on(
     config
         .mount_options
         .push(MountOption::FSName("shared-vault".into()));
-    if watcher {
+    if options.watcher {
         config.mount_options.push(MountOption::AutoUnmount);
     }
     let session = fuser::spawn_mount(filesystem, work.nfs(), &config)?;
+    work.note_socket()?;
     let served = Instant::now();
 
     // Only now: the watcher is a fork that keeps a copy of this process's memory, which must not hold keys.
@@ -129,18 +156,15 @@ pub fn on(
     let unlocked = Instant::now();
 
     let image = work.nfs().join(IMAGE_NAME);
-    let attached = run(
-        HDIUTIL,
-        &[
-            "attach",
-            "-imagekey",
-            "diskimage-class=CRawDiskImage",
-            "-nobrowse",
-            "-mountpoint",
-            text(&folder)?,
-            text(&image)?,
-        ],
-    )?;
+    let (folder, image) = (text(&folder)?, text(&image)?);
+    let attached = if options.diskutil {
+        let how = ["--mountOptions", "nobrowse", "--mountPoint", folder, image];
+        run(DISKUTIL, &[&["image", "attach"], &how[..]].concat())?
+    } else {
+        let raw = ["-imagekey", "diskimage-class=CRawDiskImage"];
+        let how = ["-nobrowse", "-mountpoint", folder, image];
+        run(HDIUTIL, &[&["attach"], &raw[..], &how[..]].concat())?
+    };
     eprint!("{attached}");
     println!(
         "on: serve {} ms, unlock {} ms, attach {} ms",
@@ -206,17 +230,14 @@ pub fn off(folder: &Path, force: bool) -> Result<(), Box<dyn Error>> {
         })?);
     }
 
-    // The NFS mount first: with nobody to answer it, a detach would wait for it.
-    let socket = server_socket(&run(MOUNT, &[])?, nfs);
-    if socket.is_some() {
+    // The NFS mount first: with nobody to answer it, a detach would wait for it. The watcher may have been here.
+    if server_socket(&run(MOUNT, &[])?, nfs).is_some() {
         run(UMOUNT, &["-f", text(nfs)?])?;
     }
     run(HDIUTIL, &["detach", "-force", &disk])?;
-    if let Some(socket) = &socket {
-        fs::remove_file(socket)?;
-        fs::remove_dir(socket.parent().ok_or("the socket has no folder")?)?;
-    }
-    fs::remove_dir(nfs)?;
-    fs::remove_dir(work)?;
+    let socket = PathBuf::from(fs::read_to_string(work.join(SOCKET_NOTE))?);
+    fs::remove_file(&socket)?;
+    fs::remove_dir(socket.parent().ok_or("the socket has no folder")?)?;
+    remove_work_folder(work)?;
     Ok(())
 }
