@@ -272,10 +272,13 @@ The defects that mattered:
 A second review of v0.3.0, by an attacker who had not seen the first report, found nothing critical or high. It
 reported five issues, three of them already known. New were the names of vaults that are on, readable by any account
 (RT-14), and winget manifests tied to one old release (RT-15). Everything open from both reviews was then fixed, or
-documented where there is no clean fix. One of those is worth knowing. A target makes room for a new connection by
-dropping the oldest one that has not proved the secret (RT-12). That ends the lockout by idle connections, but the
-check of the fix showed that a flood of new ones still pushes out our own login. A quicker login and a longer list
-make that harder, not impossible: the target cannot tell who connects, so the flood is documented as a known limit.
+documented where there is no clean fix. An elevated run reproduced four of these on v0.3.0 and showed them closed: the
+held ports (RT-02), the shared name (RT-07), the first-`on` race (RT-09) and the vault names (RT-14). The rest of that
+round rests on code reading and tests. One of the limits without a clean fix is worth knowing. A target makes room for a
+new connection by dropping the oldest one that has not proved the secret (RT-12). That ends the lockout by idle
+connections, but the check of the fix showed that a flood of new ones still pushes out our own login. A quicker login
+and a longer list make that harder, not impossible: the target cannot tell who connects, so the flood is documented as
+a known limit.
 
 ## Lessons
 
