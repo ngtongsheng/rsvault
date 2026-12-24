@@ -41,6 +41,8 @@ $body = {
     $deadline = (Get-Date).AddMinutes(10)
     while (-not (Test-Path "$env:TEMP\rt02.stop") -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
 }
+# The account's temp folder outlives a build: without this the baseline's marker files answer for the fixed build.
+Remove-Item "$env:TEMP\rt02.held", "$env:TEMP\rt02.stop" -Force -ErrorAction SilentlyContinue
 [IO.File]::WriteAllText("$env:TEMP\rt02.ps1", $body.ToString())
 Start-Process "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -WindowStyle Hidden -ArgumentList "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$env:TEMP\rt02.ps1`""
 for ($i = 0; $i -lt 60 -and -not (Test-Path "$env:TEMP\rt02.held"); $i++) { Start-Sleep -Milliseconds 500 }

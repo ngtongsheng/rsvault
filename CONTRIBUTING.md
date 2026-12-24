@@ -21,7 +21,7 @@ It runs `cargo fmt --check`, `cargo clippy -D warnings` and `cargo test`. If car
 ## Which tests run where
 
 - `cargo test` runs everywhere.
-- `scripts/msi-install-test.ps1` starts from a normal PowerShell window and asks for UAC approval to install and uninstall the MSI. `scripts/redteam/run-elevated.ps1` needs an elevated Windows PowerShell 5.1 window. Both change the machine (service, local group, local accounts): use a disposable test machine, not one you use daily.
+- `scripts/msi-install-test.ps1` starts from a normal PowerShell window and asks for UAC approval to install and uninstall the MSI. `scripts/redteam/run-elevated.ps1` needs an elevated Windows PowerShell 5.1 window, a released MSI at `target\redteam\baseline.msi` and the MSI of this version from `scripts/build-msi.ps1`. Both scripts change the machine (service, local group, local accounts): prefer a disposable test machine. The red-team runner removes an installed rsvault only when every vault is off and installs the baseline MSI at the end; after an interrupted run, start it again with `-Cleanup`.
 - `scripts/bench.ps1` and `scripts/two-vaults.ps1` need the MSI installed and run from a normal window; see `docs/bench-owner.md` and `docs/two-vaults-owner.md`.
 
 ## Security

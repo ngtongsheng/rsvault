@@ -1,12 +1,16 @@
 # Elevated red-team run for rsvault. Owner starts this in an elevated Windows PowerShell 5.1 window; see docs/redteam.md
 # (## Elevated run). For each build (baseline, then fixed) it installs the MSI, creates throwaway local accounts, runs every
 # scripts/redteam/cases/RT-*.ps1 and uninstalls. The baseline must show VULNERABLE; the fixed build must match each case's
-# "# Expect:" header and pass a member smoke test. Log: %TEMP%\rsvault-redteam.log (new each run), last line "done" on success.
-#   -SelfTest  needs no elevation: parses cases, checks headers, compiles their C#, exercises the RunAs plumbing.
-#   -Cleanup   only removes what a run creates: rsvrt-* accounts, rsvault-redteam-* folders, the installed rsvault MSI.
+# "# Expect:" header, pass a member smoke test and open vaults that the baseline made. An rsvault that was installed before
+# the run is removed for it (only with every vault off) and the baseline MSI is installed again at the end.
+# Log: %TEMP%\rsvault-redteam.log (new each run), last line "done" on success.
+#   -SelfTest  needs no elevation: parses cases, checks headers, compiles their C#, exercises the RunAs plumbing and the
+#              decisions about an existing install.
+#   -Cleanup   removes what a run that did not finish left: rsvrt-* accounts, rsvault-redteam-* folders, the test build,
+#              and installs the baseline MSI if there was an install before that run.
 param(
     [string]$BaselineMsi = 'target\redteam\baseline.msi',
-    [string]$FixedMsi = 'target\wix\rsvault-0.1.1-x86_64.msi',
+    [string]$FixedMsi = '',
     [switch]$SelfTest,
     [switch]$Cleanup
 )
@@ -16,6 +20,15 @@ $ProgressPreference = 'SilentlyContinue'
 
 $RepoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $CasesDir = Join-Path $PSScriptRoot 'cases'
+. (Join-Path $PSScriptRoot 'existing-install.ps1')
+. (Join-Path $PSScriptRoot 'vault-tests.ps1')
+
+function Get-PackageMsi([string]$CargoToml) {
+    if ($CargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"') { throw 'cannot read the package version from Cargo.toml' }
+    return "target\wix\rsvault-$($Matches[1])-x86_64.msi"
+}
+
+if (-not $FixedMsi) { $FixedMsi = Get-PackageMsi (Get-Content -LiteralPath (Join-Path $RepoRoot 'Cargo.toml') -Raw) }
 foreach ($name in 'BaselineMsi', 'FixedMsi') {
     $value = Get-Variable -Name $name -ValueOnly
     if (-not [IO.Path]::IsPathRooted($value)) { $value = Join-Path $RepoRoot $value }
@@ -33,6 +46,8 @@ if ($SelfTest) { $LogName = 'rsvault-redteam-selftest.log' }
 elseif ($Cleanup) { $LogName = 'rsvault-redteam-cleanup.log' }
 else { $LogName = 'rsvault-redteam.log' }
 $LogPath = Join-Path $env:TEMP $LogName
+# Next to the log: says that a run is under way and what it has to put back.
+$RestorePath = Join-Path $env:TEMP 'rsvault-redteam-restore.json'
 
 # What this run created, so the finally block removes exactly that.
 $script:CreatedAccounts = @()
@@ -253,26 +268,61 @@ function Invoke-SelfTest {
         $failures += 'random password fails the complexity shape'
     }
 
+    $failures += @(Test-RunnerDecisions)
+
     foreach ($failure in $failures) { Write-Log "selftest FAILED: $failure" }
     if ($failures.Count -eq 0) { Write-Log 'selftest: all checks passed'; return 0 }
     return 1
 }
 
-# ---- machine state -----------------------------------------------------------------------------------------------
-
-function Get-RsvaultProductCodes {
-    $keys = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')
-    $codes = @()
-    foreach ($key in $keys) {
-        if (-not (Test-Path -LiteralPath $key)) { continue }
-        foreach ($item in Get-ChildItem -LiteralPath $key) {
-            if ($item.PSChildName -notmatch '^\{[0-9A-Fa-f-]{36}\}$') { continue }
-            $name = (Get-ItemProperty -LiteralPath $item.PSPath -ErrorAction SilentlyContinue).DisplayName
-            if ($name -eq 'rsvault') { $codes += $item.PSChildName }
-        }
+# The decisions about an existing install and about drive letters, on made-up machine states.
+function Test-RunnerDecisions {
+    $failures = @()
+    $present = @{ ProductCodes = @('{00000000-0000-0000-0000-000000000000}'); ServiceExists = $true; GroupExists = $true; VaultsOn = @(); BaselinePresent = $true; WindowOpen = $false }
+    $absent = @{ ProductCodes = @(); ServiceExists = $false; GroupExists = $false; VaultsOn = @(); BaselinePresent = $true; WindowOpen = $false }
+    $states = @(
+        @{ Name = 'install present'; Base = $present; Change = @{}; Want = 'True' },
+        @{ Name = 'no install'; Base = $absent; Change = @{}; Want = 'False' },
+        @{ Name = 'vault on'; Base = $present; Change = @{ VaultsOn = @('iSCSI session') }; Want = 'turn every vault off first' },
+        @{ Name = 'missing baseline'; Base = $present; Change = @{ BaselinePresent = $false }; Want = 'baseline MSI to put back is missing' },
+        @{ Name = 'window open'; Base = $present; Change = @{ WindowOpen = $true }; Want = 'close the Vault window' },
+        @{ Name = 'service without install'; Base = $absent; Change = @{ ServiceExists = $true }; Want = 'only removes an MSI install' },
+        @{ Name = 'group without install'; Base = $absent; Change = @{ GroupExists = $true }; Want = 'exists without an install' }
+    )
+    foreach ($state in $states) {
+        $arguments = $state.Base.Clone()
+        foreach ($key in $state.Change.Keys) { $arguments[$key] = $state.Change[$key] }
+        try { $got = [string](Test-ExistingInstall @arguments) } catch { $got = $_.Exception.Message }
+        if ($got -notlike "*$($state.Want)*") { $failures += "existing install, $($state.Name): $got" }
     }
-    return $codes
+
+    $file = Join-Path $env:TEMP ($WorkRootPrefix + 'selftest-' + [Guid]::NewGuid().ToString('N') + '.json')
+    try {
+        if ($null -ne (Read-RestoreState $file)) { $failures += 'restore state: a missing file did not read as none' }
+        foreach ($members in @(@(), @('S-1-5-21-1-2-3-1001'), @('S-1-5-21-1-2-3-1001', 'S-1-5-21-1-2-3-1002'))) {
+            Save-RestoreState $file $true 'C:\x\baseline.msi' $members
+            $read = Read-RestoreState $file
+            if (-not $read.Restore -or $read.Baseline -ne 'C:\x\baseline.msi' -or ($read.Members -join ',') -ne ($members -join ',')) {
+                $failures += "restore state: $($members.Count) member(s) did not read back"
+            }
+        }
+        [IO.File]::WriteAllText($file, '{"restore":true,"baseline":"b.msi","members":["Administrators"]}')
+        try { [void](Read-RestoreState $file); $failures += 'restore state: a damaged file was accepted' } catch {}
+    } finally {
+        Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+    }
+    if ((@(Select-MissingMembers @('a', 'b') @('b')) -join ',') -ne 'a') { $failures += 'restore: wrong members to add back' }
+
+    if ((Select-FreeDriveLetter @('C', 'Z')) -ne 'Y') { $failures += 'drive letter: did not skip a used one' }
+    if ((Select-FreeDriveLetter @('Z', 'Y', 'X', 'W')) -ne 'U') { $failures += 'drive letter: did not skip V' }
+    if ((Get-PackageMsi "[package]`nversion = `"9.8.7`"`n") -ne 'target\wix\rsvault-9.8.7-x86_64.msi') { $failures += 'fixed MSI default: wrong path' }
+    try { [void](Get-VaultSteps @{ Name = 'v'; Target = ''; Root = "$(Select-FreeDriveLetter (Get-UsedDriveLetters)):\" } $env:TEMP) }
+    catch { $failures += "vault steps for a drive that is not there yet: $($_.Exception.Message)" }
+    if (-not $failures) { Write-Log 'selftest: existing install, restore state, drive letter and default MSI checks ok' }
+    return $failures
 }
+
+# ---- machine state -----------------------------------------------------------------------------------------------
 
 function Invoke-Msiexec([string[]]$Arguments) {
     $proc = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\msiexec.exe') -ArgumentList $Arguments -Wait -PassThru
@@ -300,13 +350,17 @@ function Uninstall-Build([string]$Msi, [string]$Label) {
     $exit = Invoke-Msiexec @('/x', ('"' + $Msi + '"'), '/qn', '/l*v', ('"' + $logFile + '"'))
     if ($exit -ne 0) { throw "$Label MSI uninstall failed with exit $exit; see $logFile" }
     $script:InstallAttempted = $false
+    Wait-InstallGone "$Label build"
+    Write-Log "uninstalled $Label build"
+}
+
+function Wait-InstallGone([string]$Label) {
     $gone = Wait-Until -Seconds 45 -Condition {
         -not (Get-Service -Name 'rsvault' -ErrorAction SilentlyContinue) -and
         -not (Get-LocalGroup -Name $GroupName -ErrorAction SilentlyContinue) -and
         -not (Test-Path -LiteralPath $InstallDir)
     }
-    if (-not $gone) { throw "$Label build: service, group or install folder still present after uninstall" }
-    Write-Log "uninstalled $Label build"
+    if (-not $gone) { throw "$($Label): service, group or install folder still present after uninstall" }
 }
 
 function New-TestAccounts([int]$Members, [int]$Outsiders) {
@@ -396,23 +450,27 @@ function Remove-WorkRoot([string]$Root) {
     }
 }
 
-function Get-LeftoverProblems {
+# $KeepInstall: an rsvault is installed on purpose, so only accounts and folders are leftovers.
+function Get-LeftoverProblems([bool]$KeepInstall) {
     $problems = @()
-    if (Get-Service -Name 'rsvault' -ErrorAction SilentlyContinue) { $problems += 'service rsvault still exists' }
-    if (Get-LocalGroup -Name $GroupName -ErrorAction SilentlyContinue) { $problems += "group $GroupName still exists" }
-    if (Test-Path -LiteralPath $InstallDir) { $problems += "$InstallDir still exists" }
+    if (-not $KeepInstall) {
+        if (Get-Service -Name 'rsvault' -ErrorAction SilentlyContinue) { $problems += 'service rsvault still exists' }
+        if (Get-LocalGroup -Name $GroupName -ErrorAction SilentlyContinue) { $problems += "group $GroupName still exists" }
+        if (Test-Path -LiteralPath $InstallDir) { $problems += "$InstallDir still exists" }
+    }
     foreach ($user in @(Get-LocalUser -Name "$AccountPrefix*" -ErrorAction SilentlyContinue)) { $problems += "account $($user.Name) still exists" }
     foreach ($dir in @(Get-ChildItem -LiteralPath $TempBase -Directory -Filter "$WorkRootPrefix*" -ErrorAction SilentlyContinue)) { $problems += "folder $($dir.FullName) still exists" }
     foreach ($dir in @(Get-ChildItem -LiteralPath (Split-Path -Parent $env:USERPROFILE) -Directory -Filter "$AccountPrefix*" -ErrorAction SilentlyContinue)) { $problems += "profile folder $($dir.FullName) still exists" }
     return $problems
 }
 
-# Removes only what this tool creates. -Cleanup ($RemoveAnyProduct) also finds leftovers from an earlier run and resets
-# the rsvrt-* passwords to get credentials for turning vaults off.
-function Invoke-RunCleanup([pscredential[]]$Members, [bool]$RemoveAnyProduct) {
+# Removes only what a run creates. -Cleanup ($Leftovers) also finds what an earlier run left and resets the rsvrt-*
+# passwords to get credentials for turning vaults off. The installed rsvault is removed there only if $Restore says that
+# a run was under way: without that record it is not the run's.
+function Invoke-RunCleanup([pscredential[]]$Members, [bool]$Leftovers, $Restore) {
     $roots = @()
     if ($script:WorkRoot) { $roots += $script:WorkRoot }
-    if ($RemoveAnyProduct) {
+    if ($Leftovers) {
         $roots += @(Get-ChildItem -LiteralPath $TempBase -Directory -Filter "$WorkRootPrefix*" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
         $Members = @()
         foreach ($user in @(Get-LocalUser -Name "$AccountPrefix*" -ErrorAction SilentlyContinue)) {
@@ -425,20 +483,31 @@ function Invoke-RunCleanup([pscredential[]]$Members, [bool]$RemoveAnyProduct) {
     foreach ($root in ($roots | Select-Object -Unique)) {
         try { Stop-LeftoverVaults $Members $root } catch { Write-Log "cleanup: vault shutdown failed: $($_.Exception.Message)" }
     }
-    if ($script:InstallAttempted -or $RemoveAnyProduct) {
-        foreach ($code in Get-RsvaultProductCodes) {
-            $exit = Invoke-Msiexec @('/x', $code, '/qn', '/l*v', ('"' + (Join-Path $env:TEMP 'rsvault-redteam-cleanup-uninstall.log') + '"'))
-            Write-Log "cleanup: uninstall $code exit $exit"
-        }
-        [void](Wait-Until -Seconds 30 -Condition { -not (Get-Service -Name 'rsvault' -ErrorAction SilentlyContinue) })
-        $script:InstallAttempted = $false
+    $remove = $script:InstallAttempted
+    if ($Leftovers -and $Restore -and @(Get-RsvaultProductCodes).Count -gt 0) {
+        $on = @(Get-VaultsOn)
+        if ($on) { throw "turn every vault off first ($($on -join ', ')); a restart turns off all of them" }
+        $remove = $true
+    }
+    if ($remove) {
+        try { Uninstall-Products; $script:InstallAttempted = $false } catch { Write-Log "cleanup: $($_.Exception.Message)" }
     }
     Remove-TestAccounts $script:CreatedAccounts
     foreach ($root in ($roots | Select-Object -Unique)) { Remove-WorkRoot $root }
-    $problems = @(Get-LeftoverProblems)
+    $keep = $Leftovers -and -not $Restore
+    if ($keep -and @(Get-RsvaultProductCodes).Count -gt 0) { Write-Log 'cleanup: no run was under way, so the installed rsvault is left alone' }
+    $problems = @(Get-LeftoverProblems $keep)
     foreach ($problem in $problems) { Write-Log "cleanup: $problem" }
-    if ($problems.Count -eq 0) { Write-Log 'cleanup verified: service, group, accounts and folders are gone' }
+    if ($problems.Count -eq 0) { Write-Log 'cleanup verified: what the run created is gone' }
     return $problems
+}
+
+# Puts the install back if the run removed one, then drops the record. The record stays if that fails.
+function Complete-Restore($State) {
+    if (-not $State) { return }
+    if ($State.Restore) { Restore-Install $State }
+    elseif (@(Get-RsvaultProductCodes).Count -gt 0) { throw 'the test build is still installed; rerun with -Cleanup' }
+    Remove-Item -LiteralPath $RestorePath -Force
 }
 
 # ---- run ---------------------------------------------------------------------------------------------------------
@@ -452,14 +521,25 @@ function Test-Preflight([object[]]$Cases) {
     foreach ($case in $Cases) {
         if ($case.Problems.Count -gt 0) { throw "$(Split-Path -Leaf $case.Path): $($case.Problems -join '; ')" }
     }
-    if (Get-Service -Name 'rsvault' -ErrorAction SilentlyContinue) { throw 'service rsvault already exists; this run never removes an existing install. Uninstall it yourself, then rerun' }
-    if (Get-LocalGroup -Name $GroupName -ErrorAction SilentlyContinue) { throw "group $GroupName already exists without the service; remove it, then rerun" }
+    if (Test-Path -LiteralPath $RestorePath) { throw "an earlier run did not finish ($RestorePath); rerun with -Cleanup" }
     $old = @(Get-LocalUser -Name "$AccountPrefix*" -ErrorAction SilentlyContinue)
     if ($old.Count -gt 0) { throw "account $($old[0].Name) already exists; rerun with -Cleanup to remove rsvrt-* accounts" }
     $leftover = @(Get-ChildItem -LiteralPath $TempBase -Directory -Filter "$WorkRootPrefix*" -ErrorAction SilentlyContinue)
     if ($leftover.Count -gt 0) { throw "folder $($leftover[0].FullName) exists from an earlier run; rerun with -Cleanup" }
     $seclogon = Get-Service -Name 'seclogon' -ErrorAction SilentlyContinue
     if (-not $seclogon -or $seclogon.StartType -eq 'Disabled') { throw 'the Secondary Logon service (seclogon) is disabled; RunAs needs it' }
+    return Get-ExistingInstall
+}
+
+function Get-ExistingInstall {
+    $codes = @(Get-RsvaultProductCodes)
+    $vaultsOn = @()
+    if ($codes) { $vaultsOn = @(Get-VaultsOn) }
+    return Test-ExistingInstall -ProductCodes $codes -VaultsOn $vaultsOn `
+        -ServiceExists ([bool](Get-Service -Name 'rsvault' -ErrorAction SilentlyContinue)) `
+        -GroupExists ([bool](Get-LocalGroup -Name $GroupName -ErrorAction SilentlyContinue)) `
+        -BaselinePresent (Test-Path -LiteralPath $BaselineMsi -PathType Leaf) `
+        -WindowOpen ([bool](Get-Process -Name 'rsvault-gui' -ErrorAction SilentlyContinue))
 }
 
 function Format-Output($Value) {
@@ -478,44 +558,7 @@ function Invoke-Case($Case, [hashtable]$Rig) {
     }
 }
 
-function Invoke-SmokeTest([pscredential]$Member, [string]$WorkRoot, [scriptblock]$RunAs) {
-    $dir = Join-Path $WorkRoot 'smoke'
-    $vaultFile = Join-Path $dir 'smoke.rsv'
-    $mount = Join-Path $dir 'mnt'
-    New-Item -ItemType Directory -Force -Path $dir, $mount | Out-Null
-    $pre = "`$env:APPDATA = '$dir\appdata'; `$env:USERPROFILE = '$dir\home'; New-Item -ItemType Directory -Force -Path `$env:APPDATA, `$env:USERPROFILE | Out-Null"
-    $exeCall = "& '$Exe'"
-    $pw = "'dummy-pass' | $exeCall"
-    $file = Join-Path $mount 'smoke.txt'
-    $steps = @(
-        @{ Name = 'create'; Script = "$pw create smoke --size 8M --quick --path '$vaultFile' --mount '$mount' --password-stdin --json"; Expect = '"ok":true' },
-        @{ Name = 'on'; Script = "$pw on smoke --password-stdin --json"; Expect = '"ok":true' },
-        @{ Name = 'write'; Script = "[IO.File]::WriteAllText('$file', 'smoke-one'); 'WROTE'"; Expect = 'WROTE' },
-        @{ Name = 'read'; Script = "[IO.File]::ReadAllText('$file')"; Expect = 'smoke-one' },
-        @{ Name = 'status on'; Script = "$exeCall status --json"; Expect = '"name":"smoke","state":"on"' },
-        @{ Name = 'off'; Script = "$exeCall off smoke --json"; Expect = '"ok":true' },
-        @{ Name = 'status off'; Script = "$exeCall status --json"; Expect = '"name":"smoke","state":"off"' },
-        @{ Name = 'on again'; Script = "$pw on smoke --password-stdin --json"; Expect = '"ok":true' },
-        @{ Name = 'read again'; Script = "[IO.File]::ReadAllText('$file')"; Expect = 'smoke-one' },
-        @{ Name = 'off again'; Script = "$exeCall off smoke --json"; Expect = '"ok":true' },
-        @{ Name = 'delete'; Script = "$pw delete smoke --yes --password-stdin --json"; Expect = '"ok":true' }
-    )
-    $failed = $null
-    foreach ($step in $steps) {
-        $out = & $RunAs $Member ($pre + "`n" + $step.Script)
-        if ($out -notmatch [regex]::Escape($step.Expect)) { $failed = "$($step.Name): $(Format-Output $out)"; break }
-    }
-    if ($failed) {
-        # Leave nothing mounted: best-effort off and delete before reporting.
-        foreach ($tail in @("$exeCall off smoke --json", "$pw delete smoke --yes --password-stdin --json")) {
-            try { [void](& $RunAs $Member ($pre + "`n" + $tail)) } catch { Write-Log "smoke cleanup step failed: $($_.Exception.Message)" }
-        }
-        return "FAIL $failed"
-    }
-    return 'PASS create, on, write+read, status, off, on again, re-read, off, delete'
-}
-
-function Invoke-Build([string]$Label, [string]$Msi, [object[]]$Cases, [pscredential[]]$Members, [pscredential[]]$Outsiders, [string]$WorkRoot) {
+function Invoke-Build([string]$Label, [string]$Msi, [object[]]$Cases, [pscredential[]]$Members, [pscredential[]]$Outsiders, [string]$WorkRoot, [string]$Letter) {
     Install-Build $Msi $Label
     Set-MemberGroup $Members
     $runAs = New-RunAs $WorkRoot
@@ -532,13 +575,17 @@ function Invoke-Build([string]$Label, [string]$Msi, [object[]]$Cases, [pscredent
         $results += [pscustomobject]@{ Name = $case.Name; Expect = $case.Expect; Output = $out }
     }
     $smoke = $null
+    $phase = 'Create'
     if ($Label -eq 'fixed') {
+        $phase = 'Open'
         $smoke = Invoke-SmokeTest $Members[0] $WorkRoot $runAs
         Write-Log "RESULT fixed smoke $smoke"
     }
+    $old = Invoke-OldVaultTest $phase $Members[0] $WorkRoot $runAs $Letter
+    Write-Log "RESULT $Label oldvault $old"
     Stop-LeftoverVaults $Members $WorkRoot
     Uninstall-Build $Msi $Label
-    return [pscustomobject]@{ Results = $results; Smoke = $smoke }
+    return [pscustomobject]@{ Results = $results; Smoke = $smoke; OldVault = $old }
 }
 
 function Invoke-Run {
@@ -546,10 +593,24 @@ function Invoke-Run {
     $members = @(); $outsiders = @()
     $cleanupOk = $true
     $preflightPassed = $false
+    $restore = $null
     try {
         $cases = Get-Cases
-        Test-Preflight $cases
+        $installed = Test-Preflight $cases
         $preflightPassed = $true
+        $sids = @()
+        if ($installed) {
+            $sids = @(Get-GroupMemberSids)
+            # A last look before anything changes: a vault may have been turned on since the preflight.
+            [void](Get-ExistingInstall)
+        }
+        Save-RestoreState $RestorePath $installed $BaselineMsi $sids
+        $restore = Read-RestoreState $RestorePath
+        if ($installed) {
+            Write-Log "run: removing the installed rsvault for the test; $($sids.Count) group member(s) noted"
+            Uninstall-Products
+        }
+        $letter = Select-FreeDriveLetter (Get-UsedDriveLetters)
         $memberCount = 1
         $outsiderCount = 0
         foreach ($case in $cases) {
@@ -562,28 +623,35 @@ function Invoke-Run {
         $outsiders = @($all | Select-Object -Skip $memberCount)
         $workRoot = New-WorkRoot @($all | ForEach-Object { $_.UserName })
 
-        $baseline = Invoke-Build 'baseline' $BaselineMsi $cases $members $outsiders $workRoot
+        $baseline = Invoke-Build 'baseline' $BaselineMsi $cases $members $outsiders $workRoot $letter
+        if ($baseline.OldVault -notmatch '^PASS') { $failures += "old vault (baseline): $($baseline.OldVault)" }
         foreach ($result in $baseline.Results) {
             if ($result.Output -notmatch '^VULNERABLE:') {
                 Write-Log "UNCONFIRMED $($result.Name) baseline did not show VULNERABLE: live attack not reproduced"
             }
         }
 
-        $fixed = Invoke-Build 'fixed' $FixedMsi $cases $members $outsiders $workRoot
+        $fixed = Invoke-Build 'fixed' $FixedMsi $cases $members $outsiders $workRoot $letter
         foreach ($result in $fixed.Results) {
             if ($result.Output -notmatch ('^' + $result.Expect + ':')) { $failures += "$($result.Name) expected $($result.Expect), got: $($result.Output)" }
         }
         if ($fixed.Smoke -notmatch '^PASS') { $failures += "smoke test: $($fixed.Smoke)" }
+        if ($fixed.OldVault -notmatch '^PASS') { $failures += "old vault: $($fixed.OldVault)" }
     } catch {
         $failures += "run aborted: $($_.Exception.Message)"
     } finally {
-        if ($preflightPassed) {
+        # Without the record nothing was changed yet.
+        if ($preflightPassed -and $restore) {
             try {
-                $problems = @(Invoke-RunCleanup $members $false)
+                $problems = @(Invoke-RunCleanup $members $false $restore)
                 if ($problems.Count -gt 0) { $cleanupOk = $false; $failures += "cleanup not verified: $($problems -join '; ')" }
             } catch {
                 $cleanupOk = $false
                 $failures += "cleanup threw: $($_.Exception.Message)"
+            }
+            try { Complete-Restore $restore } catch {
+                $cleanupOk = $false
+                $failures += "restore failed: $($_.Exception.Message)"
             }
         }
     }
@@ -594,7 +662,10 @@ function Invoke-Run {
 
 function Invoke-CleanupMode {
     if (-not (Test-Elevated)) { throw 'this shell is not elevated; right-click PowerShell, Run as administrator' }
-    $problems = @(Invoke-RunCleanup @() $true)
+    $restore = Read-RestoreState $RestorePath
+    if ($restore -and $restore.Restore -and -not (Test-Path -LiteralPath $restore.Baseline -PathType Leaf)) { throw "MSI not found: $($restore.Baseline)" }
+    $problems = @(Invoke-RunCleanup @() $true $restore)
+    Complete-Restore $restore
     if ($problems.Count -eq 0) { Write-Log 'done'; return 0 }
     Write-Log ('FAILED: cleanup not verified: ' + ($problems -join '; '))
     return 1
