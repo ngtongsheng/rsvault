@@ -4,9 +4,7 @@ use eframe::egui::{
     self, Color32, Id, Key, Margin, Rect, Response, ScrollArea, Sense, Stroke, StrokeKind, Ui,
     UiBuilder, pos2, vec2,
 };
-use rsvault::ui::{Button, sizes, theme};
-
-use crate::password_field;
+use rsvault::ui::{Button, forget_input, sizes, theme};
 
 const BODY_PADDING: f32 = 22.0;
 /// The names of every text input a dialog can have.
@@ -42,7 +40,7 @@ pub fn input_id(name: &str) -> Id {
 /// Drops the cursor and undo history of every input, once the dialog is closed.
 pub fn forget_inputs(ctx: &egui::Context) {
     for name in INPUTS {
-        password_field::forget(ctx, input_id(name));
+        forget_input(ctx, input_id(name));
     }
 }
 

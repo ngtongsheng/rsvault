@@ -3,10 +3,10 @@
 use std::path::PathBuf;
 
 use rsvault::ops::{self, NewVault};
+use rsvault::ui::Password;
 use zeroize::Zeroizing;
 
 use crate::drive_letters;
-use crate::password::Password;
 
 const DEFAULT_SIZE: &str = "1G";
 

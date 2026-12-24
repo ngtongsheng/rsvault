@@ -1,16 +1,13 @@
-//! A one-line password input. egui's `TextEdit` copies its text every frame and keeps an undo history, so it gets
-//! the mask to work on and only the edits reach the password.
-
 use std::any::TypeId;
 use std::ops::Range;
 
 use eframe::egui::text::CharIndex;
-use eframe::egui::text_edit::TextEditState;
-use eframe::egui::{self, Id, Rect, Response, TextBuffer, TextEdit, Ui};
+use eframe::egui::{Id, Response, TextBuffer, TextEdit, Ui, Widget};
 
-use crate::password::Password;
-use crate::text_field;
+use super::{Password, field};
 
+// egui's `TextEdit` copies its text every frame and keeps an undo history, so it gets the mask to work on and only
+// the edits reach the password.
 impl TextBuffer for Password {
     fn is_mutable(&self) -> bool {
         true
@@ -36,31 +33,53 @@ impl TextBuffer for Password {
     }
 }
 
-/// Draws the input in `rect`. `label` names it for screen readers.
-pub fn show(ui: &mut Ui, rect: Rect, id: Id, label: &str, password: &mut Password) -> Response {
-    let edit = TextEdit::singleline(password).password(true);
-    text_field::place(ui, rect, id, label, edit)
+/// A one-line password input under its label. It shows only bullets.
+#[must_use = "add it with `ui.add`"]
+pub struct PasswordField<'a> {
+    label: &'a str,
+    password: &'a mut Password,
+    id: Option<Id>,
 }
 
-/// Drops what egui remembers about the input: cursor and undo history.
-pub fn forget(ctx: &egui::Context, id: Id) {
-    ctx.data_mut(|data| data.remove::<TextEditState>(id));
+impl<'a> PasswordField<'a> {
+    pub fn new(label: &'a str, password: &'a mut Password) -> Self {
+        Self {
+            label,
+            password,
+            id: None,
+        }
+    }
+
+    /// A known id, for [`forget_input`](super::forget_input).
+    pub fn id(mut self, id: Id) -> Self {
+        self.id = Some(id);
+        self
+    }
+}
+
+impl Widget for PasswordField<'_> {
+    fn ui(self, ui: &mut Ui) -> Response {
+        let edit = TextEdit::singleline(self.password).password(true);
+        field::show(ui, self.label, self.id, edit)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::{Context, Event, Key, Modifiers, RawInput, pos2, vec2};
-    use rsvault::ui::theme;
+    use crate::ui::{forget_input, theme};
+    use eframe::egui::text_edit::TextEditState;
+    use eframe::egui::{Context, Event, Key, Modifiers, RawInput, Rect, pos2, vec2};
 
     fn frame(ctx: &Context, password: &mut Password, events: Vec<Event>) {
         let input = RawInput {
             events,
             ..Default::default()
         };
-        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 36.0));
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 54.0));
         let mut output = ctx.run_ui(input, |ui| {
-            show(ui, rect, Id::unique("test"), "Password", password).request_focus();
+            let field = PasswordField::new("Password", password).id(Id::unique("test"));
+            ui.place(rect, field).request_focus();
         });
         // Nothing is painted, and egui insists that texture updates are handled.
         output.textures_delta.clear();
@@ -100,7 +119,7 @@ mod tests {
         );
         assert_eq!(*password.take(), "new");
 
-        forget(&ctx, id);
+        forget_input(&ctx, id);
         assert!(TextEditState::load(&ctx, id).is_none());
     }
 }

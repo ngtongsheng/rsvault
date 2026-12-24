@@ -1,11 +1,11 @@
 //! The "New vault" dialog.
 
 use eframe::egui::Ui;
-use rsvault::ui::sizes;
+use rsvault::ui::{PasswordField, TextField};
 
 use crate::create_form::CreateForm;
 use crate::dialog::{self, Choice, Inputs};
-use crate::{location_field, password_field, text_field};
+use crate::location_field;
 
 pub fn show(ui: &mut Ui, form: &mut CreateForm) -> Option<Choice> {
     let mut browse = false;
@@ -17,9 +17,7 @@ pub fn show(ui: &mut Ui, form: &mut CreateForm) -> Option<Choice> {
             ("Name", "name", &mut form.name),
             ("Size", "size", &mut form.size),
         ] {
-            dialog::label(ui, label);
-            let field = dialog::row(ui, sizes::FIELD_HEIGHT);
-            let input = text_field::show(ui, field, dialog::input_id(id), label, text);
+            let input = ui.add(TextField::new(label, text).id(dialog::input_id(id)));
             inputs.add(ui, input);
             dialog::gap(ui);
         }
@@ -31,9 +29,7 @@ pub fn show(ui: &mut Ui, form: &mut CreateForm) -> Option<Choice> {
             ("Password", "new-password", &mut form.password),
             ("Repeat password", "repeat", &mut form.repeat),
         ] {
-            dialog::label(ui, label);
-            let field = dialog::row(ui, sizes::FIELD_HEIGHT);
-            let input = password_field::show(ui, field, dialog::input_id(id), label, password);
+            let input = ui.add(PasswordField::new(label, password).id(dialog::input_id(id)));
             inputs.add(ui, input);
             dialog::gap(ui);
         }

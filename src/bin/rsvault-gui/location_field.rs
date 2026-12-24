@@ -2,7 +2,7 @@
 
 use eframe::egui::accesskit::Role;
 use eframe::egui::{Id, Key, Modifiers, Rect, Response, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
-use rsvault::ui::{Button, Icon, click_area, focus_ring, sizes, theme};
+use rsvault::ui::{Button, PathField, click_area, focus_ring, sizes, theme};
 
 use crate::create_form::{CreateForm, ShowAs};
 use crate::dialog;
@@ -18,7 +18,9 @@ pub fn show(ui: &mut Ui, form: &mut CreateForm) -> bool {
     show_switch(ui, form);
     ui.add_space(sizes::PART_GAP);
     match form.show_as {
-        ShowAs::Folder => show_folder(ui, form),
+        ShowAs::Folder => ui
+            .add(PathField::new("Choose folder", &form.folder))
+            .clicked(),
         ShowAs::Drive => {
             show_drive(ui, form);
             false
@@ -45,23 +47,6 @@ fn show_switch(ui: &mut Ui, form: &mut CreateForm) {
             form.letters_open = false;
         }
     }
-}
-
-fn show_folder(ui: &mut Ui, form: &CreateForm) -> bool {
-    let rect = dialog::row(ui, sizes::FIELD_HEIGHT);
-    let response = field(ui, rect, "Choose folder");
-    let icon = rect.right() - sizes::FIELD_PADDING - Icon::SIZE / 2.0;
-    let folder = form.folder.display().to_string();
-    let width = rect.width() - Icon::SIZE - 3.0 * sizes::FIELD_PADDING;
-    let galley = theme::BUTTON.layout_line(ui.painter(), &folder, theme::BLACK, width);
-    let top = rect.center().y - galley.size().y / 2.0;
-    ui.painter().galley(
-        pos2(rect.left() + sizes::FIELD_PADDING, top),
-        galley,
-        theme::BLACK,
-    );
-    Icon::Folder.paint(ui.painter(), pos2(icon, rect.center().y), theme::BLACK);
-    response.clicked()
 }
 
 fn show_drive(ui: &mut Ui, form: &mut CreateForm) {

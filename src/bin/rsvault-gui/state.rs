@@ -5,9 +5,9 @@ use std::path::PathBuf;
 
 use rsvault::Error;
 use rsvault::ops::{State, VaultStatus};
+use rsvault::ui::Password;
 
 use crate::create_form::CreateForm;
-use crate::password::Password;
 use crate::worker::{Action, Command, Event};
 
 #[derive(Default)]

@@ -14,19 +14,34 @@
 //!   flag for it on the component. Disabled controls are drawn faded.
 //! - **Name**: every control has a label, and screen readers get it as typed. Where the label is not visible, as on an
 //!   [`IconButton`], the constructor still asks for it.
+//! - **Fields**: [`TextField`], [`PasswordField`] and [`NumberField`] draw their label above the input and edit a value
+//!   the caller keeps. egui remembers their cursor and undo history by id: give one with `id` to drop that later with
+//!   [`forget_input`]. [`PathField`] is a button that looks like an input.
 //! - **Id**: made from the label and the `Ui`'s scope, so focus survives layout changes. Two controls with the same
 //!   label in one scope need a `ui.push_id` around one of them.
 
 mod button;
+mod field;
 mod icon;
 mod icon_button;
 mod interaction;
 mod menu;
+mod number_field;
+mod password;
+mod password_field;
+mod path_field;
 pub mod sizes;
+mod text_field;
 pub mod theme;
 
 pub use button::Button;
+pub use field::forget_input;
 pub use icon::Icon;
 pub use icon_button::IconButton;
 pub use interaction::{click_area, focus_ring};
 pub use menu::{Menu, MenuEvent};
+pub use number_field::NumberField;
+pub use password::Password;
+pub use password_field::PasswordField;
+pub use path_field::PathField;
+pub use text_field::TextField;
