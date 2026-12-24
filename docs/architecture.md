@@ -5,7 +5,7 @@ folder or drive that any program can use. While it is off, there is only the fil
 comes from a loopback iSCSI disk, how the keys are derived, where the trust boundaries sit, what `on` and `off` do,
 and what an attacker-style review found in our own code.
 
-It describes rsvault v0.3.0, a beta that no outside human has reviewed. [SECURITY.md](../SECURITY.md) has the short
+It describes rsvault, a beta that no outside human has reviewed. [SECURITY.md](../SECURITY.md) has the short
 version of what it protects against and what it does not.
 
 ## The problem
@@ -268,6 +268,14 @@ The defects that mattered:
   use, and unlocking holds up nobody else's requests.
 - **Lower items** (a squattable fixed port range, helpers started by bare name, an owner SID taken from a process id,
   a pipe members could serve, an unbounded log that everyone could read) are fixed as well.
+
+A second review of v0.3.0, by an attacker who had not seen the first report, found nothing critical or high. It
+reported five issues, three of them already known. New were the names of vaults that are on, readable by any account
+(RT-14), and winget manifests tied to one old release (RT-15). Everything open from both reviews was then fixed, or
+documented where there is no clean fix. One of those is worth knowing. A target makes room for a new connection by
+dropping the oldest one that has not proved the secret (RT-12). That ends the lockout by idle connections, but the
+check of the fix showed that a flood of new ones still pushes out our own login. A quicker login and a longer list
+make that harder, not impossible: the target cannot tell who connects, so the flood is documented as a known limit.
 
 ## Lessons
 

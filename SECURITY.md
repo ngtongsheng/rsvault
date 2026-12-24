@@ -1,6 +1,6 @@
 # Security
 
-rsvault v0.3.0 is a beta. No outside human has reviewed it, and the vault format and the command line may change before 1.0. Do not rely on it for secrets whose loss would be serious.
+rsvault is a beta. No outside human has reviewed it, and the vault format and the command line may change before 1.0. Do not rely on it for secrets whose loss would be serious.
 
 ## Supported versions
 
@@ -10,7 +10,7 @@ Only the latest 0.x release gets security fixes. There is no backport to older r
 
 Use GitHub private vulnerability reporting: open the repository's **Security** tab at https://github.com/ngtongsheng/rsvault/security and choose **Report a vulnerability**. Do not open a public issue for a security problem. No email address is offered.
 
-Include the version (`rsvault --version`), what you did, what you expected and what happened. Reports are handled on a best-effort basis by one maintainer, with no response-time promise. The known limitations below are already tracked and do not need a report. The `RT-nn` numbers refer to the attacker-style review in [docs/redteam.md](docs/redteam.md).
+Include the version (`rsvault --version`), what you did, what you expected and what happened. Reports are handled on a best-effort basis by one maintainer, with no response-time promise. The known limitations below are already tracked and do not need a report. The `RT-nn` numbers refer to the attacker-style reviews in [docs/redteam.md](docs/redteam.md).
 
 ## Scope of these notes
 
@@ -52,26 +52,22 @@ front ends, the `rsvault` command and the Vault window (`rsvault-gui.exe`).
   marker, besides the `rsvault Users` group, so it needs no sign-out. Removing that account from the group does not
   revoke its access: uninstall or reinstall rsvault. A repair drops the direct grant. An install run as SYSTEM grants
   the group only. Upgrading from 0.1.2 or older recreates the group, so members added by hand must be added again.
-- A local user can occupy the ten loopback ports (3260-3269) rsvault uses and stop others from turning a vault on
-  (RT-02). Vault names are also shared across accounts: a name already on blocks the same name for another user.
-- A vault header is not authenticated before the password hashing runs, so a header edited by someone with write
-  access to the vault file can make the next unlock use up to 4 GiB of memory and a lot of CPU (RT-04). Only open
-  vault files you trust; while it runs, other members' on, off and status requests wait.
-- A group member or the installing account can make the service pipe busy for others, and the service log
-  (`service.log` in the install folder) has no size limit, so either can fill the system drive.
+- v0.3.0 and earlier, update if you have it: another local account can stop vaults from turning on (RT-02, RT-12),
+  learn the names of vaults that are on (RT-14) or, by winning a race on the first `on` of a new vault, keep a folder
+  of its own inside it (RT-09). Vault names are shared by all accounts, so a name that is on blocks everyone else's
+  vault of that name (RT-07). A member of `rsvault Users` can stall everyone's requests with a crafted vault file (RT-04) or through the service pipe, and fill the
+  system drive through the service log, which every account can read. Helper programs are started by name (RT-05),
+  and in a rare case the volume's access list could be set for the wrong account (RT-10). Later versions fix these;
+  what is left of them is listed below.
 - v0.1.0 only, update if you have it: a group member can mount their own vault over an empty folder they have no rights to
   (RT-11, RT-13), and any local account can make the service use a lot of memory while a vault is on (RT-12). Later
   versions fix these.
-- A local user can keep a vault's loopback connections busy and delay or block turning it on (RT-12).
-- The first time a new vault is turned on, there is a short window between formatting and locking the volume.
-  A local user who wins that race can keep a folder of their own inside the new vault (RT-09). Turn a new vault on
-  when the machine is otherwise idle, and check the vault's root folder after the first `on`. Existing vaults
-  turned on again have their root permissions rewritten to owner, SYSTEM and Administrators; files with their own
-  explicit permissions keep them.
-- The service launches `reg.exe` and `sc.exe` by name rather than by full path (RT-05). This is not reachable on a
-  default install.
-- In a rare case (the client process ends and its id is reused at the wrong moment) the access list of a vault
-  volume could be set for the wrong account (RT-10). No attack is known.
+- A program on the same PC, under any account, can still delay or block turning a vault on by flooding it with new
+  loopback connections. Connections that merely stay open no longer do this; a fast enough flood does, more easily
+  on a busy PC (RT-12).
+- An account that keeps racing can make the first `on` of a new vault fail. It gets no access to the vault (RT-09).
+- The name of a vault is also the label of its volume, so it is not a secret from other accounts on the PC (RT-14).
+- A vault file on storage that stops responding can delay turning other vaults on and off (RT-04).
 - The iSCSI link uses one-way CHAP with MD5, which the Microsoft initiator accepts. It authenticates the
   initiator to the target, not the other way round; the service holds the port while the vault is on, so there is
   no other target to be fooled by.
@@ -81,6 +77,7 @@ front ends, the `rsvault` command and the Vault window (`rsvault-gui.exe`).
   outside review.
 
 ## Review status
-No outside human has reviewed rsvault. The findings above come from an attacker-style review done by the project's
-own agents, with fixes checked by tests and, for the service-level fixes, an elevated run on one machine. Treat
-rsvault as unreviewed software and do not rely on it for secrets whose loss would be serious.
+No outside human has reviewed rsvault. The findings above come from two attacker-style reviews done by the project's
+own agents; the second one did not see the report of the first. Fixes are checked by automated tests, and what needs a
+real mount by an elevated run on one machine. Treat rsvault as unreviewed software and do not rely on it for secrets
+whose loss would be serious.

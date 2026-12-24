@@ -93,7 +93,7 @@ If the window does not appear at all, it failed to start: the released build sho
 
 ## Security
 
-The vault file is useless without the password, and other local accounts cannot read a vault you turned on. An administrator or SYSTEM can, and so can malware running as you. The data area has no tamper detection, and a few local denial-of-service and race issues are known. [SECURITY.md](SECURITY.md) lists what is and is not protected, every known limitation and how to report a vulnerability.
+The vault file is useless without the password, and other local accounts cannot read a vault you turned on. An administrator or SYSTEM can, and so can malware running as you. The data area has no tamper detection, and a few local denial-of-service issues are known. [SECURITY.md](SECURITY.md) lists what is and is not protected, every known limitation and how to report a vulnerability.
 
 ## Automation
 

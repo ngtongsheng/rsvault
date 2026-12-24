@@ -1,6 +1,7 @@
 //! Red-team proofs of concept of the second review, see "Second review (v0.3.0)" in docs/redteam.md. Each test asserts
-//! the secure behaviour, so it fails while its finding is open; run those with
-//! "cargo test --test redteam_second -- --ignored".
+//! the secure behaviour and failed while its finding was open. The ignored one is an accepted risk: how many logins get
+//! through a flood depends on how busy the machine is. Run it on its own with
+//! "cargo test --test redteam_second rt_12_a_stream -- --ignored".
 
 use std::fs;
 use std::io::{self, Read};
@@ -200,7 +201,8 @@ fn rt_15_winget_manifests_name_the_release_they_are_filled_from() {
 }
 
 /// Re-check of the RT-12 fix. A full list drops its oldest connection, so an account that keeps opening new ones pushes
-/// a login out before it has proved the secret. Secure behaviour: the service's own initiator still gets in.
+/// out any login that takes longer than filling the list does. Secure behaviour: the service's own initiator still gets
+/// in.
 mod rt_12_flood {
     use super::*;
     use rsvault::iscsi::chap;
@@ -212,7 +214,7 @@ mod rt_12_flood {
     const KEY: &str = "service-only-key";
     const LOGINS: usize = 20;
     /// As many as the target keeps waiting.
-    const KEPT_OPEN: usize = 64;
+    const KEPT_OPEN: usize = 256;
 
     fn start_target() -> u16 {
         let listener = bind_loopback(0).unwrap();
@@ -271,7 +273,7 @@ mod rt_12_flood {
     }
 
     #[test]
-    #[ignore = "RT-12 reopened"]
+    #[ignore = "RT-12 accepted, see docs/debt.md"]
     fn rt_12_a_stream_of_new_connections_does_not_push_out_a_login() {
         let port = start_target();
         assert_eq!(

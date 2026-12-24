@@ -33,6 +33,12 @@ const MAX_P_COST: u32 = 4;
 /// from a vault file while this is held.
 static DERIVING: Mutex<()> = Mutex::new(());
 
+#[cfg(test)]
+thread_local! {
+    /// Derivations this thread has run, to hold unlock to its cost by count: timing it depends on the machine.
+    static DERIVATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Argon2id cost parameters as stored in the header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KdfParams {
@@ -143,6 +149,8 @@ fn derive_kek(password: &[u8], salt: &[u8; SALT_LEN], kdf: KdfParams) -> Result<
         .map_err(|e| VaultError::BadHeader(format!("Argon2id parameters rejected: {e}")))?;
     let mut kek = Zeroizing::new([0; KEK_LEN]);
     let _deriving = DERIVING.lock().unwrap_or_else(PoisonError::into_inner);
+    #[cfg(test)]
+    DERIVATIONS.set(DERIVATIONS.get() + 1);
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
         .hash_password_into(password, salt, kek.as_mut_slice())
         .map_err(|e| VaultError::Kdf(e.to_string()))?;
@@ -272,6 +280,47 @@ mod tests {
         assert!(kdf.t_cost <= MAX_T_COST);
         assert!(kdf.p_cost <= MAX_P_COST);
         derive_kek(b"dummy", &[0; SALT_LEN], kdf).unwrap();
+    }
+
+    /// Wrong password costs one key derivation on an intact vault (identical copies, backup skipped) and two when the
+    /// primary fails its tag; never more (docs/format.md, header backup).
+    #[test]
+    fn wrong_password_costs_at_most_two_key_derivations() {
+        use crate::vault::{Fill, create, unlock};
+        use std::fs::{self, OpenOptions};
+        use std::path::Path;
+
+        let path = std::env::temp_dir().join(format!("rsvault-kdf-{}.rsv", std::process::id()));
+        let damaged = path.with_extension("damaged.rsv");
+        let _ = fs::remove_file(&path);
+        let cheap = KdfParams {
+            m_cost_kib: 64,
+            t_cost: 1,
+            p_cost: 1,
+        };
+        create(&path, b"dummy", 64, cheap, Fill::Sparse).unwrap();
+        let mut raw = fs::read(&path).unwrap();
+        raw[100] ^= 0x01;
+        fs::write(&damaged, &raw).unwrap();
+
+        let derivations = |path: &Path, password: &[u8]| {
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+                .unwrap();
+            let before = DERIVATIONS.get();
+            let _ = unlock(file, password);
+            DERIVATIONS.get() - before
+        };
+        let counts = [
+            derivations(&path, b"dummy"),
+            derivations(&path, b"wrong"),
+            derivations(&damaged, b"wrong"),
+        ];
+        fs::remove_file(&path).unwrap();
+        fs::remove_file(&damaged).unwrap();
+        assert_eq!(counts, [1, 1, 2]);
     }
 
     #[test]

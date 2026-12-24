@@ -64,7 +64,7 @@ Unlock reads both copies, then:
 Cost of a wrong password: one Argon2id run on an intact vault; two when the primary is damaged in its
 AEAD-covered bytes (25..177) and the backup is intact; one when the primary fails before key derivation. Never
 more than two. Argon2id time at the default parameters is in `bench.md` (median 340 ms); the test
-`wrong_password_costs_at_most_two_key_derivations` checks the ratio against one run. The file-length and
+`wrong_password_costs_at_most_two_key_derivations` counts the runs. The file-length and
 data-offset checks run once, after a copy opens.
 
 ## Unlock order

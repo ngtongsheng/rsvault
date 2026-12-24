@@ -2,7 +2,6 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
 
 use rsvault::block::{BLOCK_SIZE, BlockDevice};
 use rsvault::vault::{self, Fill, KdfParams, VaultError};
@@ -317,47 +316,6 @@ fn wrong_password_with_a_damaged_primary_is_the_shared_error() {
             "damage at {damage}: {err:?}"
         );
     }
-}
-
-/// Fastest of a few runs, so a busy machine skews the comparison less.
-fn fastest(mut run: impl FnMut()) -> Duration {
-    (0..3)
-        .map(|_| {
-            let start = Instant::now();
-            run();
-            start.elapsed()
-        })
-        .min()
-        .unwrap()
-}
-
-/// Wrong password costs one key derivation on an intact vault (identical copies, backup skipped) and at
-/// most two when the primary fails its tag; never more (docs/format.md, header backup).
-#[test]
-fn wrong_password_costs_at_most_two_key_derivations() {
-    const SLOW_KDF: KdfParams = KdfParams {
-        m_cost_kib: 4096,
-        t_cost: 2,
-        p_cost: 1,
-    };
-    let vault = TempVault::create_with("kdf-cost", SLOW_KDF);
-    let one_kdf = fastest(|| drop(vault.unlock(PASSWORD).unwrap()));
-    let intact = fastest(|| assert!(vault.unlock(b"wrong").is_err()));
-
-    let mut raw = fs::read(&vault.0).unwrap();
-    raw[100] ^= 0x01;
-    let damaged = TempVault(vault.0.with_extension("damaged.rsv"));
-    fs::write(&damaged.0, &raw).unwrap();
-    let worst = fastest(|| assert!(damaged.unlock(b"wrong").is_err()));
-
-    assert!(
-        intact < one_kdf * 2,
-        "intact {intact:?} vs one KDF {one_kdf:?}"
-    );
-    assert!(
-        worst < one_kdf * 3,
-        "worst {worst:?} vs one KDF {one_kdf:?}"
-    );
 }
 
 #[test]

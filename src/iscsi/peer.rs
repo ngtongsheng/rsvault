@@ -7,8 +7,11 @@ use std::time::{Duration, Instant};
 
 use super::unproven::Place;
 
-/// How often a silent unauthenticated peer is looked at again.
-const POLL: Duration = Duration::from_millis(10);
+/// How soon a silent unauthenticated peer is looked at again: first at once, doubling while it stays silent. A login
+/// must be over before a flood of newer connections takes its place, so the gaps between its requests must not cost
+/// a full poll each.
+const FIRST_POLL: Duration = Duration::from_micros(50);
+const LONGEST_POLL: Duration = Duration::from_millis(10);
 
 pub struct PeerReader {
     stream: TcpStream,
@@ -49,6 +52,7 @@ impl Read for PeerReader {
         let Some(probation) = &self.probation else {
             return self.stream.read(buf);
         };
+        let mut wait = FIRST_POLL;
         loop {
             if probation.place.is_evicted() {
                 return Err(io::Error::new(
@@ -63,9 +67,10 @@ impl Read for PeerReader {
                 ));
             }
             match self.stream.read(buf) {
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => thread::sleep(POLL),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => thread::sleep(wait),
                 result => return result,
             }
+            wait = (wait * 2).min(LONGEST_POLL);
         }
     }
 }

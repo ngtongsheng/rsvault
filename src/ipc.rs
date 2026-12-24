@@ -27,6 +27,8 @@ use crate::{Error, ErrorKind};
 pub const PIPE: &str = r"\\.\pipe\rsvault";
 /// A request is a name and a password; anything near this size is not ours.
 const MAX_MESSAGE: usize = 64 << 10;
+/// The pipe's outgoing buffer holds the largest reply, so writing one does not wait for the client.
+pub const REPLY_BUFFER: u32 = MAX_MESSAGE as u32;
 const MAX_PASSWORD: usize = 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_STEP: Duration = Duration::from_millis(20);
@@ -265,6 +267,17 @@ pub fn read_request(client: &Client, time: Duration) -> io::Result<Request> {
     request
 }
 
+/// Service side: writes the one reply and does not wait for it to be read. A flush would hold the thread for as long
+/// as the client likes; unflushed, the reply stays in the pipe's buffer and can still be read after this end closes.
+pub fn write_reply(client: &Client, response: &Response) -> io::Result<()> {
+    let line = encode(response)?;
+    let mut writer = client;
+    writer.write_all(&line)?;
+    // Otherwise dropping the stream flushes it on a thread of the pipe crate, which waits just as long.
+    client.assume_flushed();
+    Ok(())
+}
+
 /// CLI side: sends one request to the installed service and returns its reply.
 pub fn request(request: &Request) -> Result<Response, Error> {
     let not_running = "the rsvault service is not running; install rsvault with the MSI installer";
@@ -481,6 +494,7 @@ pub mod tests {
         let listener = PipeListenerOptions::new()
             .path(path.as_str())
             .security_descriptor(Some(security(sddl).unwrap()))
+            .output_buffer_size_hint(REPLY_BUFFER)
             .create_duplex::<pipe_mode::Bytes>()
             .unwrap();
         (path, listener)
@@ -542,6 +556,27 @@ pub mod tests {
         let error = read_request(&server_end, TIME).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert!(started.elapsed() >= TIME && started.elapsed() < REQUEST_TIME);
+    }
+
+    /// The reply waits in the pipe for the client, so one that never reads holds no thread of the service.
+    #[test]
+    fn k_pipe_a_client_that_never_reads_does_not_hold_the_service() {
+        // About the largest reply there is, so it has to fit the pipe's buffer.
+        let reply = || Response::Done("a".repeat(MAX_MESSAGE - 64));
+        let (client, server) = connected_client("unread", &Request::Status);
+        let (done, sent) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            write_reply(&server, &reply()).unwrap();
+            drop(server);
+            done.send(()).unwrap();
+        });
+        // A reply that waits for the client never gets here, so the time only has to cover a busy machine.
+        sent.recv_timeout(Duration::from_secs(30))
+            .expect("the reply waited for the client to read it");
+        assert_eq!(
+            decode::<Response>(BufReader::new(&client)).unwrap(),
+            reply()
+        );
     }
 
     fn carries_a_request(case: &str, sddl: &str) {

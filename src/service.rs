@@ -11,7 +11,7 @@
 //! Whoever needs both takes `attachments` first. Nothing a client controls is opened under the table's lock.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -88,6 +88,7 @@ pub fn run(group_sid: &str, user_sid: Option<&str>) -> io::Result<()> {
     let listener = PipeListenerOptions::new()
         .path(ipc::PIPE)
         .security_descriptor(Some(ipc::pipe_security(group_sid, user_sid)?))
+        .output_buffer_size_hint(ipc::REPLY_BUFFER)
         .create_duplex::<pipe_mode::Bytes>()
         .inspect_err(|e| host.log(&format!("cannot create {}: {e}", ipc::PIPE)))?;
     let mut listener = Some(listener);
@@ -152,11 +153,6 @@ impl Host {
         // The request is read first because a pipe server can impersonate its client only after reading from the pipe.
         let request = match ipc::read_request(client, ipc::REQUEST_TIME) {
             Ok(request) => request,
-            // A client that does not write may not read either, so a reply could hold this thread for ever.
-            Err(e) if e.kind() == io::ErrorKind::TimedOut => {
-                self.log(&format!("client pid {pid}: dropped: {e}"));
-                return;
-            }
             Err(e) => return self.reply(client, &pid, &self.refusal(&pid, e.into())),
         };
         let response = self
@@ -174,12 +170,7 @@ impl Host {
     }
 
     fn reply(&self, client: &Client, pid: &str, response: &Response) {
-        let sent = ipc::encode(response).and_then(|line| {
-            let mut writer = client;
-            writer.write_all(&line)?;
-            writer.flush()
-        });
-        if let Err(e) = sent {
+        if let Err(e) = ipc::write_reply(client, response) {
             self.log(&format!("client pid {pid}: reply failed: {e}"));
         }
     }

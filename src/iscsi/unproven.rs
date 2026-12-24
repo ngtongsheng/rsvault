@@ -5,8 +5,9 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-/// Each one costs a thread.
-pub(super) const MAX_UNPROVEN: usize = 64;
+/// Each one costs a thread. A login is pushed out only if this many newer connections arrive before it is over, so
+/// the number also sets how fast, and for how long, a flood has to run to keep a login out.
+pub(super) const MAX_UNPROVEN: usize = 256;
 
 /// The places taken, oldest first. Each flag tells its connection to give up.
 #[derive(Default)]

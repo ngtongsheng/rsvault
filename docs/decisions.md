@@ -165,10 +165,15 @@ What changed in behaviour with the batch A fixes (record and reasons per finding
 - The log and the list of portals are in `service\` in the install folder, for SYSTEM and Administrators only.
 
 ## 2026-12-24 · the oldest silent connection makes room
-A target keeps at most 64 connections that have not proved the CHAP secret and drops the oldest for a new one; the
-initiator's session is not among them. Such a connection is read without blocking and polled every 10 ms, because Windows
-lets no thread wake another's blocked read. Rejected: dropping the new connection, which let any account keep the
+A target keeps at most 256 connections that have not proved the CHAP secret and drops the oldest for a new one; the
+initiator's session is not among them. Such a connection is read without blocking, because Windows lets no thread wake
+another's blocked read, and polled after 50 microseconds, doubling to 10 ms: a login must be over before a flood fills
+the list. Rejected: dropping the new connection, which let any account keep the
 initiator out; `shutdown` on the socket, which leaves the thread waiting.
+
+## 2026-12-24 · the service does not wait for a reply to be read
+The reply is written into a pipe buffer that holds the largest one, and is not flushed. A flush waits for the client,
+which could hold a service thread for ever. Rejected: a flush with a deadline, which needs a second thread.
 
 ## 2026-12-24 · winget templates hold no version
 `scripts/winget-manifest.ps1` takes version and hash from the release's `SHA256SUMS`, so the files in

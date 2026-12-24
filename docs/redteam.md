@@ -81,7 +81,7 @@ be reachable off this machine"; the pipe check stops another user squatting the 
   user-bindable range; treat the listener as owned by the service, not a guessable public port.
 - PoC: none: a live demonstration needs the ports held from a separate account's process concurrently with a member
   `on` (cross-process orchestration beyond one `RunAs` round-trip); the missing bound is visible in code.
-  Status: accepted (debt, `docs/debt.md`): a lasting denial of service of `on`, no data access. **by code reading**.
+  Status then: accepted (debt): a lasting denial of service of `on`, no data access. Fixed in the second review, design 8 of batch A. **by code reading**.
 
 ### RT-03 Vault data area has no integrity; a byte flip is read back silently
 - Severity: **low** (A1 integrity: silent corruption/alteration, but only for an attacker who already has file write).
@@ -96,7 +96,7 @@ be reachable off this machine"; the pipe check stops another user squatting the 
 - Suggested fix: this is the standard XTS limitation; if the product implies tamper protection, document that it
   provides confidentiality, not integrity, for the data area (authenticated storage would need a different layout).
 - PoC: `tests/redteam.rs::rt_03_data_area_detects_tampering`. Status: accepted (by design: XTS gives confidentiality,
-  not integrity; see Security notes). Fixed in the second review, design 9 of batch A. **proven**.
+  not integrity; see Security notes). **proven**.
 
 ### RT-04 Unauthenticated KDF cost parameters allow an unlock-time resource blow-up
 - Severity: **medium** (A3: CPU/memory DoS on unlock; needs the unlikely precondition of header write access).
@@ -110,8 +110,8 @@ be reachable off this machine"; the pipe check stops another user squatting the 
 - Evidence: by code reading; bounds and ordering are in `crypto.rs`/`vault/mod.rs`.
 - Suggested fix: cap `m_cost` far lower (e.g. tens/low-hundreds of MiB) for unlocking an untrusted header, and/or
   store the intended cost outside the attacker's reach; reject headers whose cost exceeds a sane ceiling.
-- PoC: none: running it would allocate ~4 GiB, so it was not run. Status: accepted (debt, `docs/debt.md`).
-  **by code reading**.
+- PoC: none: running it would allocate ~4 GiB, so it was not run. Status then: accepted (debt). Fixed in the second
+  review, design 6 of batch A. **by code reading**.
 
 ### RT-05 The SYSTEM service launches helper executables by bare name
 - Severity: **low** (A4 hardening: no default-reachable path, but a weak link if the service's search path is ever
@@ -123,7 +123,7 @@ be reachable off this machine"; the pipe check stops another user squatting the 
 - Attack steps: none by default (a service's working directory and PATH are system-owned); the risk is latent.
 - Suggested fix: invoke `reg.exe`/`sc.exe` via an absolute `%SystemRoot%\System32` path, as `setup.ps1` does.
 - PoC: none: demonstrating it would require altering the machine PATH/working directory (a change to the machine).
-  Status: accepted (debt, `docs/debt.md`): latent hardening, no default-reachable path. **by code reading**.
+  Status then: accepted (debt): latent hardening, no default-reachable path. Fixed in the second review, design 1 of batch A. **by code reading**.
 
 ### RT-06 The hidden `serve-plain` command ships in the release binary
 - Severity: **low** (hardening / extra attack surface).
@@ -277,7 +277,7 @@ variants. Case files were parsed with the PowerShell parser (0 errors each); non
 - Attack steps: none practical found: the attacker must win pid reuse in a sub-second window they do not control.
 - Suggested fix: take the SID from the client token while impersonating (`OpenThreadToken` +
   `GetTokenInformation(TokenUser)`), as the marker and ownership checks already do.
-- PoC: none. Status: accepted (debt, `docs/debt.md`): no practical attack path found. **by code reading**.
+- PoC: none. Status then: accepted (debt): no practical attack path found. Fixed in the second review, design 4 of batch A. **by code reading**.
 
 ## Follow-up review
 
@@ -441,7 +441,7 @@ Batch A is the service, pipe, mount and installer; batch B is the rest. A fix th
 | RT-07 residual | known | low | fix | A | One name table for all accounts. |
 | RT-09 | known | medium | fix | A | Another account can leave a folder of its own in a new vault. |
 | RT-10 | known | low | fix | A | The volume is granted to whoever owns a process id. |
-| RT-12 residual | both | medium (was low) | fix | B | The proof needs 16 idle connections and no rights, and it blocks every `on` for as long as they are renewed. |
+| RT-12 residual | both | medium (was low) | fix; flood accepted | B | The proof needs 16 idle connections and no rights, and it blocks every `on` for as long as they are renewed. Idle connections no longer do that. A fast enough flood still can, and no clean fix exists. |
 | RT-14 | attacker | low | fix | A | Vault names leave the service in the target name and the disk serial number. |
 | RT-15 | attacker | low | fix | B | The manifests cannot be filled for a new release. |
 | K-pipe | known | medium | fix | A | Members can create instances of the service's pipe. |
@@ -499,7 +499,10 @@ vault can confirm; each has a case, and the code must fail closed and say which 
 - Same root, the pipe made busy: a client that connects and stays silent holds a thread for ever. Read the request with
   `set_nonblocking(true)` in a loop that ends after 10 seconds, then switch back for the reply. Tried: a silent client reads as 0 bytes
   at once, so 0 means "wait" until the deadline, not the end of the stream.
-- Left over: a member can still hold a thread by not reading the reply. That thread holds no lock.
+- Found in the close-out: a member could still hold a thread by not reading the reply, as the service flushed it. The reply
+  is now written into a pipe buffer that holds the largest one and is not flushed; the client can read it after the
+  service has closed its end. `ipc::tests::k_pipe_a_client_that_never_reads_does_not_hold_the_service` failed before and
+  passes. Not re-checked by the attacker; the elevated run is the other evidence.
 - An older portable `rsvault.exe` can no longer reach a newer service and reports `service_unavailable`. The MSI replaces both sides together.
 - Files: `src/ipc.rs`, `src/service.rs`, `docs/architecture/09-access-layers.svg` (it quotes the access list).
 - Tests: `ipc::tests::k_pipe_a_member_cannot_create_an_instance`, `k_pipe_a_silent_client_is_dropped_at_the_deadline`. The existing
@@ -648,7 +651,8 @@ vault can confirm; each has a case, and the code must fail closed and say which 
 
 ### Batch B, in this order
 
-**1. RT-12 residual: silent connections make room.** Status: fixed. A full list of 64 unproven connections drops its
+**1. RT-12 residual: silent connections make room.** Status: fixed for silent connections; a fast enough flood is
+accepted (below). A full list of 64 unproven connections drops its
 oldest instead of the new one (`src/iscsi/unproven.rs`). Corrected while building: shutting the oldest socket down does not wake
 its blocked read on Windows, so its thread would have lived out the 10 seconds and the number of threads had no bound. Each
 connection now gets a flag, and an unproven one reads without blocking and looks at it every 10 ms. Tests:
@@ -659,8 +663,24 @@ connection now gets a flag, and an unproven one reads without blocking and looks
   `serve_stream`) or when it ends. Connections that have proved the secret are never dropped, and only the service's initiator can have
   one. The 10-second deadline stays.
 - Why not one per process or account: the target cannot see who connects without `unsafe`.
-- Left over: to push out a login, an attacker must open 64 connections in the few milliseconds it takes, over and over.
-- Files: `src/iscsi/mod.rs`.
+- Left over: to push out a login, an attacker must open as many connections as the list holds while the login runs.
+- **Reopened by the re-check. The flood is made harder in the close-out and then accepted.** Silent connections, the
+  finding as reported, are fixed. A fast enough flood of new connections can still block an `on`.
+  - Cause found: a login takes three round trips, and each waited for the next look at the socket, up to 10 ms or more.
+    One thread opened 64 connections in about 14 ms.
+  - Changed: a silent connection is looked at again after 50 microseconds, doubling to 10 ms, and the list holds 256
+    instead of 64. Exempting connections that have begun CHAP was rejected: any account can begin it.
+  - Measured, logins of 20 that got through while one thread flooded. As re-checked: 4 (release build), 13 (debug).
+    Changed, a run on its own: 20 in six debug runs, also limited to 4 and to 2 processors. Changed, five runs in a row:
+    two got all 20, three got 12, 19 and 16. With every processor kept busy by other programs: 12 and 13.
+    Alternating with the re-checked code, the attacker keeping 256 connections: 20, 20, 15, 2 against 1, 0, 0, 2.
+  - `rt_12_a_stream_of_new_connections_does_not_push_out_a_login` is therefore ignored as accepted and not part of
+    the default run: its result depends on the machine, and each run uses thousands of ports.
+  - The deterministic RT-12 tests stay in the default run. The change itself has no test there, was not re-checked by
+    the attacker, and the elevated run only shows that the Microsoft initiator still logs in.
+- Left over, no clean fix: the target cannot see which process connects without `unsafe`, and whatever a login does
+  before it proves the secret, any account can do too.
+- Files: `src/iscsi/peer.rs`, `src/iscsi/unproven.rs`.
 - Tests: `tests/redteam_second.rs::rt_12_silent_connections_do_not_lock_out_the_initiator`,
   `iscsi::tests::rt_12_an_authenticated_session_is_never_dropped_for_a_new_one`. The existing
   `connections_over_the_cap_are_dropped_until_one_ends` asserts the old rule: change it to expect the oldest one to be dropped. No case.
@@ -680,7 +700,9 @@ connection now gets a flag, and an unproven one reads without blocking and looks
 Independent re-check of every finding fixed in this round, by the attacker. The fixer's code and tests were read, the
 regression tests run (`cargo test`, all green; the one reopened test is `#[ignore]`d), the attack logic traced as far as
 it runs without a mount, and one variant tried per fix. Elevated confirmation of the mount-only paths is the owner's run
-(## Elevated run). One fix is **reopened**: RT-12's connection flood still turns legitimate logins away.
+(## Elevated run). One fix was found wanting: RT-12's connection flood still turned legitimate logins away. Afterwards the flood was made
+harder, not closed, and is accepted (design 1 of batch B); there was no second re-check. The verdicts below describe the
+code as it was re-checked.
 
 | RT | Verdict | Evidence |
 |---|---|---|
@@ -690,16 +712,16 @@ it runs without a mount, and one variant tried per fix. Elevated confirmation of
 | RT-07 residual | closed | The table is keyed by `(account SID, name)` (`mounted_vaults`): `reserve` conflicts only with the caller's own entry, `pick_to_turn_off` and `one_per_name` prefer the caller's, and `off`/`status` still gate on an impersonated open of the recorded volume root (`Host::visible`, under the attachments lock). Two accounts may hold one name; one file opens once (`FILE_SHARE_READ` only, `service::tests::rt_07_one_file_is_opened_once`). Case `RT-07-same-name.ps1`. closed by code reading, elevated run pending for the impersonated-open path. |
 | RT-09 | closed | After format the root is restricted, the target is detached and reconnected (dropping every handle opened in the window), then `fresh_volume::empty` removes everything but `System Volume Information`, deleting links without following them and refusing if that folder holds a link or an entry owned by anyone but Windows or the vault's owner (`fresh_volume::tests::rt_09_nothing_planted_survives`, `..a_link_is_deleted_not_followed`, `..a_foreign_entry_that_stays_is_refused`). Sector 0 is held in memory until after the checks, so a crash leaves a file that still reads RAW and is reformatted (`server::tests::rt_09_sector_0_reaches_the_file_only_when_committed`, `held_sector`). Variant traced: the attacker's path survives the reconnect only as a dead handle. The assumption that Windows puts only SYSTEM/Administrators in `System Volume Information` fails closed with the path in the error. Case `RT-09-first-on-race.ps1`. closed by code reading, elevated run pending (a sandbox probe of the `System Volume Information` owners this round did not locate its test volume, so the assumption is unconfirmed here). |
 | RT-10 | closed | The pid-owner SID is now only a claim Windows checks: the service makes a first-instance-only pipe whose DACL grants SYSTEM and the claimed SID alone, then opens it while impersonating the client; success proves the client's token holds that account, anything else refuses with "cannot confirm which account is asking" (`client_account`, `rt_10_the_clients_own_account_is_confirmed`, `rt_10_another_account_is_refused`, both over a real pipe). Pid reuse no longer grants another account the vault. closed by code reading, elevated run pending. |
-| RT-12 residual | **reopened** | The fix drops the **oldest unproven** connection when the list of 64 is full and never drops an authenticated one (`iscsi::tests::rt_12_an_authenticated_session_is_never_dropped_for_a_new_one`, `tests/redteam_second.rs::rt_12_silent_connections_do_not_lock_out_the_initiator` both pass). But the service's own login is itself unproven during its three CHAP round-trips, so a single thread opening connections faster than a login completes evicts legitimate logins mid-handshake: `tests/redteam_second.rs::rt_12_flood::rt_12_a_stream_of_new_connections_does_not_push_out_a_login` observed 12 of 20 good-secret logins getting through while one thread opened ~1950 connections in ~430 ms (`#[ignore = "RT-12 reopened"]`). The "blocks every `on`" availability finding stands under a sustained flood; the design's own "left over" note anticipates this. Severity medium (availability). Recommend #07 record it: eviction must exempt a connection that has begun the CHAP exchange, or rate-limit accepts per source, rather than evicting by age alone. |
+| RT-12 residual | silent connections closed, flood accepted | The fix drops the **oldest unproven** connection when the list of 64 is full and never drops an authenticated one (`iscsi::tests::rt_12_an_authenticated_session_is_never_dropped_for_a_new_one`, `tests/redteam_second.rs::rt_12_silent_connections_do_not_lock_out_the_initiator` both pass). But the service's own login is itself unproven during its three CHAP round-trips, so a single thread opening connections faster than a login completes evicts legitimate logins mid-handshake: `tests/redteam_second.rs::rt_12_flood::rt_12_a_stream_of_new_connections_does_not_push_out_a_login` observed 12 of 20 good-secret logins getting through while one thread opened ~1950 connections in ~430 ms (`#[ignore = "RT-12 reopened"]`). The "blocks every `on`" availability finding stands under a sustained flood; the design's own "left over" note anticipates this. Severity medium (availability). Accepted after a partial mitigation, see design 1 of batch B. |
 | RT-14 | closed | The target name and disk serial are 64 random bits per `on`, not the vault name (`server::tests::rt_14_target_and_serial_do_not_hold_the_vault_name`, 16 hex digits, fresh each time); crash clean-up detaches by the `iqn.2026-12.local.rsvault:` prefix, not by a name it can no longer derive (`mount::tests::rt_14_only_unknown_sessions_of_ours_are_stale`). Left over and documented: the NTFS label is still the vault name. Case `RT-14-vault-name.ps1`. |
 | RT-15 | closed | The three templates carry `0.0.0` and all-zero hash placeholders; `winget-manifest.ps1` takes the version from the single `rsvault-<version>-x86_64.msi` line in `SHA256SUMS` (erroring on none or several) and fills version and hash into all three (`tests/redteam_second.rs::rt_15_winget_manifests_name_the_release_they_are_filled_from`, run against a synthetic SHA256SUMS). A new release can now be published. |
-| K-pipe | closed | The pipe grants members `0x12018b` (generic read, `FILE_WRITE_DATA`, `FILE_WRITE_ATTRIBUTES`), without `FILE_CREATE_PIPE_INSTANCE`, so a member connects but cannot serve others' clients (`ipc::tests::k_pipe_a_member_cannot_create_an_instance`); `RT-07-cross-member-off.ps1` now opens with exactly those rights, the .NET default being refused. A silent client is dropped at a 10 s deadline via non-blocking reads (`k_pipe_a_silent_client_is_dropped_at_the_deadline`). Left over and accepted: a member can hold a serving thread by not reading the reply, holding no lock (low availability). closed by code reading, elevated run pending for a real member. |
+| K-pipe | closed | The pipe grants members `0x12018b` (generic read, `FILE_WRITE_DATA`, `FILE_WRITE_ATTRIBUTES`), without `FILE_CREATE_PIPE_INSTANCE`, so a member connects but cannot serve others' clients (`ipc::tests::k_pipe_a_member_cannot_create_an_instance`); `RT-07-cross-member-off.ps1` now opens with exactly those rights, the .NET default being refused. A silent client is dropped at a 10 s deadline via non-blocking reads (`k_pipe_a_silent_client_is_dropped_at_the_deadline`). Left over then: a member could hold a serving thread by not reading the reply (fixed afterwards, design 3 of batch A). closed by code reading, elevated run pending for a real member. |
 | K-log | closed | The log lives in `service`, created by `setup.ps1` with `D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)` and re-set on every install/repair, the old public `service.log` deleted; the service never creates the folder, so a missing one means no log rather than a world-readable one (`service_log::tests::k_log_writes_nothing_without_its_folder`). It rolls once at 1 MiB (`k_log_rolls_once_and_stays_under_the_limit`, ~2 MiB ceiling) and escapes control characters and cuts a line at 1 KiB so a client-chosen path cannot forge a line (`k_log_escapes_and_cuts_a_line`). The sandbox install test reads the folder's DACL back as admin and is refused as a standard user. closed by code reading, elevated/sandbox run pending for the installed DACL. |
 | K-pid | closed | `storage::service_process_id` reads `Win32_Service.ProcessId` over WMI (0/absent -> not running), with no helper process or text parsing (`storage::tests::k_pid_reads_the_process_id_of_a_running_service`). |
 
 ### New findings this round
 
-None beyond the reopened RT-12 above. The changed code was read for denial of service and a broken `on` for honest
+None beyond RT-12 above. The changed code was read for denial of service and a broken `on` for honest
 users: the per-account reservation can make an honest `on` wait only behind that same account's own in-progress `on`;
 the split locks keep one account's slow unlock from blocking others' `status`/`off`; `fresh_volume` and `held_sector`
-fail closed. The one availability hole found is RT-12's, recorded as reopened rather than a new id.
+fail closed. The one availability hole found is RT-12's, which keeps its id.

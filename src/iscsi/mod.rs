@@ -134,6 +134,8 @@ mod tests {
 
     const SHORT: Duration = Duration::from_millis(300);
     const LONG: Duration = Duration::from_secs(60);
+    /// How long to wait for what has to happen. Only a failure takes this long; a busy machine needs the room.
+    const PATIENCE: Duration = Duration::from_secs(30);
 
     fn start(login_time: Duration) -> impl Fn() -> TcpStream {
         let listener = bind_loopback(0).unwrap();
@@ -144,9 +146,7 @@ mod tests {
         });
         move || {
             let stream = TcpStream::connect(address).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
+            stream.set_read_timeout(Some(PATIENCE)).unwrap();
             stream
         }
     }
@@ -177,7 +177,7 @@ mod tests {
         let mut held: Vec<_> = (0..MAX_UNPROVEN).map(|_| connect()).collect();
         assert!(!closes_within(&mut held[0], Duration::from_millis(100)));
         let mut newest = connect();
-        assert!(closes_within(&mut held[0], Duration::from_secs(5)));
+        assert!(closes_within(&mut held[0], PATIENCE));
         assert!(!closes_within(&mut held[1], Duration::from_millis(100)));
         assert!(!closes_within(&mut newest, Duration::from_millis(100)));
     }
@@ -190,7 +190,7 @@ mod tests {
         // Answered only after the target has taken the session off the list.
         ping(&mut session);
         let mut silent: Vec<_> = (0..=MAX_UNPROVEN).map(|_| connect()).collect();
-        assert!(closes_within(&mut silent[0], Duration::from_secs(5)));
+        assert!(closes_within(&mut silent[0], PATIENCE));
         ping(&mut session);
     }
 
@@ -202,7 +202,7 @@ mod tests {
         while started.elapsed() < SHORT * 3 && client.write_all(&[0x43]).is_ok() {
             thread::sleep(SHORT / 10);
         }
-        assert!(closes_within(&mut client, Duration::from_secs(5)));
+        assert!(closes_within(&mut client, PATIENCE));
     }
 
     #[test]
@@ -217,7 +217,7 @@ mod tests {
                 ("AuthMethod", "None"),
             ],
         );
-        assert!(closes_within(&mut client, Duration::from_secs(5)));
+        assert!(closes_within(&mut client, PATIENCE));
     }
 
     #[test]
