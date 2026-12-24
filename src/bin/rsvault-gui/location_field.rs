@@ -16,6 +16,7 @@ pub fn show(ui: &mut Ui, form: &mut CreateForm) -> bool {
         .option(ShowAs::Drive, "Drive");
     if let Some(picked) = switch.show(ui) {
         form.show_as = picked;
+        form.error = None;
     }
     ui.add_space(sizes::PART_GAP);
     match form.show_as {

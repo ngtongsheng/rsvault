@@ -1,4 +1,5 @@
 use super::*;
+use crate::create_form::{ShowAs, Step};
 use rsvault::ErrorKind;
 
 const ON: State = State::On { free_bytes: None };
@@ -79,13 +80,16 @@ fn typed(view: &mut ViewState) {
     type_password(view, "dummy");
 }
 
-/// Fills in the new vault dialog for a vault named `name`.
+/// Fills in the new vault dialog for a vault named `name` and goes to its last step.
 fn filled(view: &mut ViewState, name: &str) {
     view.open_create(PathBuf::from("C:\\vaults"), vec!['R']);
-    let form = form(view);
-    form.name = name.to_owned();
-    form.password.insert("dummy", 0);
-    form.repeat.insert("dummy", 0);
+    let filled = form(view);
+    filled.name = name.to_owned();
+    filled.password.insert("dummy", 0);
+    filled.repeat.insert("dummy", 0);
+    assert!(view.confirm().is_none());
+    assert!(view.confirm().is_none());
+    assert_eq!(form(view).step, Step::Password);
 }
 
 #[test]
@@ -320,9 +324,11 @@ fn creating_leaves_the_other_vaults_usable() {
 }
 
 #[test]
-fn a_failed_creation_returns_to_the_filled_dialog() {
+fn a_failed_creation_reopens_the_last_step() {
     let mut view = showing(vec![]);
     filled(&mut view, "new");
+    form(&mut view).size = "64M".to_owned();
+    form(&mut view).show_as = ShowAs::Drive;
     view.confirm();
     view.apply(finished(
         "new",
@@ -331,20 +337,81 @@ fn a_failed_creation_returns_to_the_filled_dialog() {
         vec![],
     ));
     let form = form(&mut view);
-    assert_eq!(form.name, "new");
+    assert_eq!(form.step, Step::Password);
+    assert_eq!((form.name.as_str(), form.size.as_str()), ("new", "64M"));
+    assert_eq!((form.show_as, form.letter), (ShowAs::Drive, Some('R')));
     assert_eq!(form.error.as_deref(), Some("disk full"));
     assert!(form.password.is_empty() && form.repeat.is_empty());
 }
 
 #[test]
-fn a_taken_name_stays_in_the_dialog() {
+fn a_refused_step_stays_and_shows_its_own_error() {
     let mut view = showing(vec![vault("a", State::Off)]);
-    filled(&mut view, "A");
+    view.open_create(PathBuf::from("C:\\vaults"), vec!['R']);
+    form(&mut view).name = "A".to_owned();
     assert!(view.confirm().is_none());
+    assert_eq!(form(&mut view).step, Step::Name);
     assert_eq!(
         form(&mut view).error.as_deref(),
         Some("That name is taken.")
     );
+
+    form(&mut view).name = "new".to_owned();
+    view.confirm();
+    assert_eq!(form(&mut view).step, Step::Place);
+    assert_eq!(form(&mut view).error, None);
+    view.confirm();
+    assert!(view.confirm().is_none());
+    assert_eq!(form(&mut view).step, Step::Password);
+    assert_eq!(form(&mut view).error.as_deref(), Some("Enter a password."));
+
+    view.cancel();
+    assert_eq!(form(&mut view).error, None, "a step change clears it");
+}
+
+#[test]
+fn going_back_keeps_what_was_typed() {
+    let mut view = showing(vec![]);
+    filled(&mut view, "new");
+    view.cancel();
+    assert_eq!(form(&mut view).step, Step::Place);
+    view.cancel();
+    let form = form(&mut view);
+    assert_eq!(form.step, Step::Name);
+    assert_eq!(form.name, "new");
+    assert!(!form.password.is_empty() && form.password.matches(&form.repeat));
+}
+
+#[test]
+fn cancel_on_the_first_step_closes() {
+    let mut view = showing(vec![]);
+    view.open_create(PathBuf::from("C:\\vaults"), vec!['R']);
+    view.cancel();
+    assert!(view.overlay().is_none());
+}
+
+#[test]
+fn a_name_taken_meanwhile_leads_back_to_the_first_step() {
+    let mut view = showing(vec![]);
+    filled(&mut view, "new");
+    view.apply(Event::Listed(Ok(vec![vault("new", State::Off)])));
+    assert!(view.confirm().is_none());
+    let form = form(&mut view);
+    assert_eq!(form.step, Step::Name);
+    assert_eq!(form.error.as_deref(), Some("That name is taken."));
+    assert!(!form.password.is_empty(), "the password stays for a retry");
+}
+
+#[test]
+fn no_free_letter_stops_the_second_step() {
+    let mut view = showing(vec![]);
+    view.open_create(PathBuf::from("C:\\vaults"), vec![]);
+    form(&mut view).name = "new".to_owned();
+    view.confirm();
+    form(&mut view).show_as = ShowAs::Drive;
+    assert!(view.confirm().is_none());
+    assert_eq!(form(&mut view).step, Step::Place);
+    assert_eq!(form(&mut view).error, None, "the step itself says why");
 }
 
 #[test]

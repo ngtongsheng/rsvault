@@ -240,7 +240,8 @@ impl ViewState {
             .collect()
     }
 
-    /// The dialog's action. The dialog closes and the box shows the progress.
+    /// The dialog's main button. The new vault dialog goes through its steps first; then the dialog closes and the
+    /// box shows the progress.
     pub fn confirm(&mut self) -> Option<Command> {
         match self.overlay.take()? {
             Overlay::Prompt(prompt) => self.confirm_prompt(prompt),
@@ -267,24 +268,24 @@ impl ViewState {
 
     fn confirm_create(&mut self, mut form: CreateForm) -> Option<Command> {
         let taken: Vec<&str> = self.vaults().iter().map(|vault| &*vault.name).collect();
-        match form.request(&taken) {
-            Ok((new, password)) => {
-                self.busy.insert(new.name.clone(), Action::Create);
-                self.note = None;
-                form.error = None;
-                self.creating = Some(form);
-                Some(Command::Create { new, password })
-            }
-            Err(why) => {
-                form.error = Some(why);
-                self.overlay = Some(Overlay::Create(form));
-                None
-            }
-        }
+        let Some((new, password)) = form.advance(&taken) else {
+            self.overlay = Some(Overlay::Create(form));
+            return None;
+        };
+        self.busy.insert(new.name.clone(), Action::Create);
+        self.note = None;
+        self.creating = Some(form);
+        Some(Command::Create { new, password })
     }
 
-    /// Closes the dialog or screen on top, dropping what was typed.
+    /// Cancel, Back and Escape. The new vault dialog goes back one step; on its first step, as everything else on
+    /// top, it closes and drops what was typed.
     pub fn cancel(&mut self) {
+        if let Some(Overlay::Create(form)) = &mut self.overlay
+            && form.back()
+        {
+            return;
+        }
         self.overlay = None;
     }
 
