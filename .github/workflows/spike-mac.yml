@@ -73,3 +73,21 @@ jobs:
             ${{ runner.temp }}/out/mac-written.sha256
           if-no-files-found: error
           retention-days: 30
+
+  privacy:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(contains(github.event.head_commit.message, '[arm]') && '["macos-26-intel", "xcode-27"]' || '["macos-26-intel"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: spikes/shared-vault
+      - name: Build
+        run: cargo build --release --locked
+      - name: Attacks from another account
+        run: bash mac/privacy.sh target/release/shared-vault
