@@ -39,6 +39,7 @@ binaries. Dual licensed MIT OR Apache-2.0. Repository: https://github.com/ngtong
 
 ## Docs map
 - `README.md`: install and use. `SECURITY.md`: what is and is not protected, known limitations, how to report.
+- `docs/install.md`: install, update, uninstall and install problems. `docs/guide.md`: everyday tasks, messages and limits.
 - `docs/architecture.md`: how it works. `docs/format.md`: the vault file layout.
 - `docs/agents.md`: driving rsvault without a human (`--json`, exit codes).
 - `docs/ui.md`: the components and how to add one; pictures of the gallery in `docs/images/`.

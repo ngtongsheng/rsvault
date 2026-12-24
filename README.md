@@ -92,7 +92,7 @@ Vault names are 1 to 32 characters of `a-z`, `0-9` and inner `-`. Pass `--drive 
 
 ## The Vault window
 
-"Vault" in the Start menu does the everyday tasks without a terminal, on the same vault list as `rsvault`. It ships only in the MSI, from v0.2.0. Click a locked box and enter its password to turn it on; click an on box to turn it off.
+"Vault" in the Start menu does the everyday tasks without a terminal, on the same vault list as `rsvault`. It ships only in the MSI, from v0.2.0. Click "+ New vault" to make one. Click a locked box and enter its password to turn it on; click an on box to turn it off. The [user guide](docs/guide.md) walks through every task, in the window and on the command line.
 
 **Closing the window leaves vaults on.** Turn them off first if you want them locked. What the window does not wipe from memory is listed in [SECURITY.md](SECURITY.md#known-limitations).
 
