@@ -367,3 +367,270 @@ The Microsoft iSCSI initiator accepts the one-way CHAP credential (the smoke tes
 | Smoke (member) | n/a | PASS |
 
 An earlier run of the fixed build failed every `on`: the check asked for read access to each parent folder, which ordinary accounts lack on `C:\Windows\Temp`. It now asks for traverse access only, with a test. RT-12 and RT-13 have no live attack case.
+
+# Second review (v0.3.0)
+
+2026-12-24. An independent attacker reviewed v0.3.0 (service, window, installer, workflows, dependencies) from a copy without
+the first review, the debt list or the security notes, and worked without elevation. It did see the plan of this round, which
+says that known gaps exist but not what they are. The triage below also decides every gap
+that was still open from the first review. Nothing found was critical or high.
+
+## Threat model (what differs)
+- The Vault window and its password field, the MSI's repair and upgrade paths, and the release workflows are new since the
+  first review and were in scope.
+- A5, a new asset: which vaults exist and when they are used.
+- T5, a new attacker: a local process that races or imitates the service to collect passwords.
+- T6, a new attacker: someone who can influence the build or a published package.
+
+## Findings
+The attacker reported five. Three match known items and keep the old number.
+
+| Attacker's finding | Here | |
+|---|---|---|
+| Unauthenticated local connections use up the iSCSI connection cap | RT-12 residual | found again, now **proven** |
+| Argon2 cost chosen by the file runs under the service's only lock | RT-04 | found again |
+| The service log is readable by every user and names their vaults | K-log | found again; it adds the read side |
+| Discovery without a login lists the names of vaults that are on | RT-14 | new |
+| The winget manifest names an old version | RT-15 | new |
+
+### RT-14 Any local account learns the names of vaults that are on
+- Severity: **low** (A5; no vault data).
+- Attacker: T1, while a vault is on.
+- Code: a discovery session needs no CHAP (`src/iscsi/login.rs`), and `SendTargets` returns the target name, which holds the vault name
+  (`iqn` in `src/server.rs`). Added in triage: the disk's serial number is the vault name too (`VaultServer::start`), and Windows
+  shows disk serial numbers to accounts without administrator rights (checked with `Get-Disk`).
+- Evidence: **by code reading**; `tests/loopback.rs::discovery_session_lists_the_loopback_target` uses the same path.
+- Status: open.
+
+### RT-15 The winget manifests are tied to one old version
+- Severity: **low** (packaging; no attacker gains anything from it).
+- Code: the three files in `packaging/winget/` say 0.1.4, and `scripts/winget-manifest.ps1` fills in only the hash.
+- Corrected in triage: the attacker expected a newer `SHA256SUMS` to give a manifest that points at the 0.1.4 installer. It does not:
+  the script looks for the 0.1.4 file name in the list and stops. The defect is that no newer release can be published with it.
+- Evidence: `cargo test --test redteam_second rt_15 -- --ignored` fails with `rsvault-0.1.4-x86_64.msi not found`. **proven**.
+- Status: open.
+
+## Checked, no finding
+- Vault format: the header tag covers every field, the wrapped key has a fresh salt and nonce, the backup copy cannot be written
+  through the disk, and an interrupted `create` leaves nothing that opens.
+- Password path: the client compares the pipe server's process with the service's before it sends anything; requests are bounded,
+  and neither logs nor parse errors show a password.
+- Paths: the service uses the vault list, the vault file and the mount folder only as the client, and serves the file handle, not the
+  path. Links and mapped drives in the mount path are refused.
+- Volume access list: set on the volume GUID path before a folder or letter exists, then read back.
+- iSCSI: every way around CHAP into a normal session is refused; sizes are checked before memory is set aside.
+- Window: the password is never in a growing buffer or in the text field's undo history; closing a dialog drops it.
+- MSI: account ids are checked before they reach an access list or a command line; a repair grants the group only.
+- Workflows and scripts: tool versions and the WiX hash are pinned, the tag must match `Cargo.toml`, and artifacts are attested.
+- Dependencies: nothing abandoned or misspelled stood out. No advisory scan was run.
+
+## Triage of the second review
+
+Rule for this round: everything is fixed, whatever its severity. `accepted` means that no clean fix exists. There is no critical or
+high finding to reproduce. Three proofs of concept in `tests/redteam_second.rs` fail as stated, one from the attacker and two written in
+triage; the rest was traced in the code.
+Batch A is the service, pipe, mount and installer; batch B is the rest. A fix that spans both is in A.
+
+| RT | Source | Severity | Decision | Batch | Reason |
+|---|---|---|---|---|---|
+| RT-01 residual | known | low | accepted | - | One-way CHAP with MD5. Mutual CHAP needs the initiator's own secret, which Windows keeps once per machine, so setting it would change the user's other iSCSI connections. It would also add nothing: the service holds the port from before the initiator connects until after it has left. MD5 is used over a random 96-bit secret that lives for one `on`, where collisions do not help an attacker. |
+| RT-02 | known | medium | fix | A | Ten fixed ports that any account can hold. |
+| RT-03 | known | low | by design | - | XTS has no integrity; detecting changes needs a new format. |
+| RT-04 | both | medium | fix | A | One crafted vault file of a member's own stops `on`, `off` and `status` for everyone. |
+| RT-05 | known | low | fix | A | Helper programs are started by bare name. |
+| RT-07 residual | known | low | fix | A | One name table for all accounts. |
+| RT-09 | known | medium | fix | A | Another account can leave a folder of its own in a new vault. |
+| RT-10 | known | low | fix | A | The volume is granted to whoever owns a process id. |
+| RT-12 residual | both | medium (was low) | fix | B | The proof needs 16 idle connections and no rights, and it blocks every `on` for as long as they are renewed. |
+| RT-14 | attacker | low | fix | A | Vault names leave the service in the target name and the disk serial number. |
+| RT-15 | attacker | low | fix | B | The manifests cannot be filled for a new release. |
+| K-pipe | known | medium | fix | A | Members can create instances of the service's pipe. |
+| K-marker | known | low | rejected | - | Not a defect. Windows checks the client's token against an access list that names the group and the installing user. Comparing ids by hand would be weaker, as it misses deny-only groups and restricted tokens. Only an administrator can change that list, and a missing file refuses everyone. |
+| K-log | both | medium | fix | A | The log grows without limit, and every account can read it. |
+| K-pid (the `sc.exe queryex` row in `docs/debt.md`) | known | low | fix | A | `wmi`, already a dependency, gives the same number without a helper program or text parsing. |
+
+No finding is `needs owner`: no design below changes the vault format, an exit code, a JSON shape or the command syntax, adds a crate to
+`Cargo.lock` or needs `unsafe`.
+
+## Fix designs
+
+"Tried" marks a Windows behaviour that a throwaway program confirmed without elevation. "Assumed" marks one that only a mounted
+vault can confirm; each has a case, and the code must fail closed and say which check refused.
+
+### Batch A, in this order
+
+**1. RT-05 and K-pid: no helper by bare name.** Status: open.
+- Root cause: `Command::new("reg.exe")` and similar leave the choice of program to a search. For the service that search starts in
+  the install folder. For the portable exe it starts in the folder the exe was unpacked to, before the password is sent.
+- Design: `hidden_process` gets one function that builds a path below `%SystemRoot%` and fails if the variable is missing. `automount`
+  (`reg.exe`), `volume_acl` (`icacls.exe`, which has its own copy of this) and `explorer` (`explorer.exe`, `powershell.exe`) use it. `sc.exe` goes:
+  `service_pid` asks WMI for `ProcessId` and `State` of `Win32_Service` where the name is `rsvault`. No row means not installed; 0 means
+  not running. Tried: works without elevation, about 30 ms.
+- Files: `src/hidden_process.rs`, `src/automount.rs`, `src/explorer.rs`, `src/volume_acl.rs`, `src/service.rs`, `src/storage.rs`.
+- Tests: `hidden_process::tests::rt_05_helpers_are_absolute_paths_that_exist`,
+  `storage::tests::k_pid_reads_the_process_id_of_a_running_service` (a Windows service that always runs, not rsvault). No case.
+
+**2. K-log: a private log with a size limit.** Status: open.
+- Root cause: the log is a plain file in the install folder, which every account can read, and nothing limits it.
+- Design: `setup.ps1` creates the folder `service` in the install folder with the access list
+  `D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`, sets it again on every install and repair, and deletes the old `service.log`. Uninstall
+  removes the folder. The service writes `service\service.log` under a mutex. At 1 MiB it renames the file to `service.log.1`,
+  replacing the one before, so the log never takes more than about 2 MiB. A line is cut at 1 KiB, and control characters are
+  escaped, because error texts can hold a path the client chose. The service never creates the folder: if it is missing, nothing is
+  logged, rather than logged where all can read it.
+- Files: `src/service.rs`, a new `src/service_log.rs`, `wix/setup.ps1`.
+- Tests: `service_log::tests::k_log_rolls_once_and_stays_under_the_limit`, `k_log_escapes_and_cuts_a_line`,
+  `k_log_writes_nothing_without_its_folder`. The access list is read back in the Sandbox install test. No case.
+
+**3. K-pipe: members connect but cannot serve.** Status: open.
+- Root cause: the pipe grants `GRGW`, and generic write on a pipe includes `FILE_CREATE_PIPE_INSTANCE` (0x4), because `interprocess`
+  clients ask for generic write.
+- Design: grant the group and the installing user `0x12018b`: generic read, `FILE_WRITE_DATA` and `FILE_WRITE_ATTRIBUTES`. The client opens the pipe
+  with `std`'s `OpenOptions` (`access_mode` generic read plus 0x102, `FILE_FLAG_OVERLAPPED`, as the crate's conversion requires), converts
+  the handle to `DuplexPipeStream`, and checks the server's process as before. "All instances busy" (231) is retried until the present
+  5 seconds are over. Tried: this client connects, reads the server's process id and exchanges messages; the crate's own
+  client and a second instance are both refused with access denied.
+- Same root, the pipe made busy: a client that connects and stays silent holds a thread for ever. Read the request with
+  `set_nonblocking(true)` in a loop that ends after 10 seconds, then switch back for the reply. Tried: a silent client reads as 0 bytes
+  at once, so 0 means "wait" until the deadline, not the end of the stream.
+- Left over: a member can still hold a thread by not reading the reply. That thread holds no lock.
+- An older portable `rsvault.exe` can no longer reach a newer service and reports `service_unavailable`. The MSI replaces both sides together.
+- Files: `src/ipc.rs`, `src/service.rs`, `docs/architecture/09-access-layers.svg` (it quotes the access list).
+- Tests: `ipc::tests::k_pipe_a_member_cannot_create_an_instance`, `k_pipe_a_silent_client_is_dropped_at_the_deadline`. The existing
+  `carries_a_request` listener runs as the test user, and accepting creates the next instance: give that test's own descriptor an
+  extra full-access entry and test the shipped one by its text. No case; the smoke test covers a real member.
+
+**4. RT-10: prove whose account it is.** Status: open.
+- Root cause: `client_sid` asks who owns a process id, and that process may no longer be the client. No crate in `Cargo.lock` reads a token's
+  account safely: `interprocess` gives only the process id, and `windows` is `unsafe` to call.
+- Design: use the id from WMI as a claim and let Windows check it. The service creates a pipe with a random name, first
+  instance only, and the access list `D:P(A;;GA;;;SY)(A;;0x12018b;;;<claimed id>)`. It impersonates the client and opens that pipe for
+  reading. Success proves that the client's token holds that account; access denied or any error refuses the request
+  with "cannot confirm which account is asking". Tried: a claimed id that is the client's opens, another is denied.
+- Files: a new `src/client_account.rs`, `src/service.rs`.
+- Tests: `client_account::tests::rt_10_the_clients_own_account_is_confirmed`, `rt_10_another_account_is_refused`, both through a real pipe
+  client. No case; the smoke test shows that a real member passes.
+
+**5. RT-07 residual: vaults belong to an account.** Status: open. Needs 4.
+- Root cause: `mounted` is keyed by name alone.
+- Design: key it by (account id, name). `on` conflicts only with the caller's own entry, so another account's name is neither blocked
+  nor revealed. `off` and `status` keep the present test, an impersonated open of the volume root. `off` looks at every entry with
+  that name: a member matches only their own. An administrator can match several; then the entry of the caller's account wins,
+  and without one the answer is an error that turns nothing off. `status` lists a name once and prefers the caller's entry.
+- Two accounts, or two names, can point at one vault file. The service opens it with read sharing only, so Windows refuses a
+  second `on` of the same file whatever it is called.
+- Files: `src/service.rs`, a new `src/mounted_vaults.rs` for the table.
+- Tests: `mounted_vaults::tests::rt_07_two_accounts_may_use_one_name`, `rt_07_off_with_several_matches_prefers_the_callers`,
+  `service::tests::rt_07_one_file_is_opened_once`. Case: `RT-07-same-name.ps1`, two members turn on vaults of the same name, and each
+  sees and turns off only their own.
+
+**6. RT-04: bounded work, outside the lock.** Status: open. Needs 5.
+- Root cause: the header may ask for 4 GiB, 64 passes and 64 lanes, and `Host::on` holds the only lock while it runs.
+- Costs ever written: 256 MiB, 3 passes, 4 lanes. `KdfParams::default()` is the same in every tag from v0.1.0 to v0.3.0,
+  `create` has no option to change it, and only tests use other values, all lower.
+- Design, caps: `MAX_M_COST_KIB` 256 * 1024, `MAX_T_COST` 3, `MAX_P_COST` 4, defined next to the default with a note that raising the default
+  raises them. The error stays "corrupt vault header".
+- Design, locks: three instead of one.
+  - The table lock is held only to read or change the table. `status` copies what it needs and checks ownership after releasing it.
+  - A key-derivation lock lets one Argon2 run at a time, so memory stays at 256 MiB however many ask.
+  - A storage lock covers attach and detach, which share the automount setting and the initiator.
+- `on`: confirm the account and open the files as the client with no lock held. Reserve (account, name) in the table, or answer
+  "already on". Unlock under the key-derivation lock, attach under the storage lock, then turn the reservation into an entry.
+  A guard removes the reservation on every other way out. An account has one `on` in progress; its next one waits, so
+  one member can put only one derivation, two runs at most, ahead of the others.
+- `off` on a reservation answers "is not on". `off_all` sets a stopping flag, takes the storage lock, then empties the table; `on` checks
+  the flag after it gets the storage lock.
+- Left over: a vault file on storage that hangs can hold the storage lock until Windows gives up on the disk. That delays other
+  `on` and `off` requests, not `status`.
+- Files: `src/vault/crypto.rs`, `src/service.rs`, `src/mounted_vaults.rs`, `src/server.rs` (unlock before the port is bound), `docs/format.md`.
+- Tests: `tests/redteam_second.rs::rt_04_unlock_refuses_costs_above_what_any_release_wrote`,
+  `vault::crypto::tests::rt_04_the_default_cost_is_within_the_caps`, `mounted_vaults::tests::rt_04_a_second_on_of_one_vault_is_refused`,
+  `rt_04_a_failed_on_frees_its_reservation`, `rt_04_the_table_is_free_while_a_vault_unlocks`. No case; the smoke test covers `on` and `off`.
+
+**7. RT-14: opaque names on the wire.** Status: open. Needs 5, which stores the target name with the entry.
+- Root cause: the vault name doubles as the target name and the disk serial number.
+- Design: each `on` draws 64 random bits, written as 16 hex digits. The target name is `iqn.2026-12.local.rsvault:<id>` and the serial
+  number is `<id>`. Two accounts with one vault name then also have two targets, which 5 needs.
+- Clean-up after a crash can no longer derive the target name. Instead, detach every session whose target name starts with
+  `iqn.2026-12.local.rsvault:` and is not in the table. Do this under the storage lock, before each attach and when `off` finds no such vault.
+  It also covers sessions left by v0.3.0 and a detach that failed earlier.
+- Assumed: Windows accepts a new serial number for a disk it has seen. That is the state of any vault opened on a second PC;
+  `attach` already handles a disk that comes up offline or read-only.
+- Left over: the NTFS label is still the vault name. It is what the owner sees in Explorer, existing vaults carry it, and an
+  owner can change it there. Discovery still shows that some vault is on, as the open port does.
+- Files: `src/server.rs`, `src/service.rs`, `src/mount.rs`, `src/storage.rs`, `src/iscsi/scsi.rs` (comment), the RT-01 case (below).
+- Tests: `server::tests::rt_14_target_and_serial_do_not_hold_the_vault_name`, `mount::tests::rt_14_only_unknown_sessions_of_ours_are_stale`. Case:
+  `RT-14-vault-name.ps1`, an outsider runs discovery on every loopback listener and reads disk serial numbers.
+- `RT-01-iscsi-data-plane.ps1` assumes the old name and ports. It must find the listeners with `Get-NetTCPConnection` and the target
+  name through discovery, or it can only report `ERROR`.
+
+**8. RT-02: a port chosen by Windows.** Status: open. Needs 2 for the folder and 7 for the clean-up.
+- Root cause: ten known ports, first come, first served.
+- Design: bind port 0 and pass the result on. `storage.rs` already takes the port as a number in `New`, `Connect`, `Update` and
+  `Remove`. The limit of ten becomes ten per account, counted in the table with reservations, with the same message, so one member
+  cannot use up the others' share.
+- Windows remembers a portal until it is removed. Ten fixed ports bounded what a crash left behind; free ports do not. So the
+  service writes each port to `service\portals` before it adds the portal and takes it out after removing it. Before the first
+  attach of a run it removes the 127.0.0.1 portals listed there, and no others, as another program may own them.
+- Assumed: the Microsoft initiator accepts a portal in the dynamic port range.
+- Files: `src/server.rs`, `src/service.rs`, `src/mount.rs`, a new `src/portal_list.rs`, `scripts/bench.ps1` and `scripts/two-vaults.ps1` (port
+  checks), `docs/architecture.md`.
+- Tests: `server::tests::rt_02_the_port_is_not_one_of_the_old_ten`, `mounted_vaults::tests::rt_02_the_limit_counts_one_account`,
+  `portal_list::tests::rt_02_ports_survive_a_restart_until_removed`. Case: `RT-02-ports-held.ps1`, an outsider holds 3260-3269 while a
+  member turns a vault on.
+
+**9. RT-09: a new vault is emptied before it is handed over.** Status: open. Do this last.
+- What others can reach: from the end of the format until `restrict`, any account can open the volume by its GUID path and create
+  files in it. There is no drive letter, as automount is off during attach, and no folder yet. The raw device is closed to
+  standard accounts (checked in the first review).
+- Root cause: Windows formats with a root that others can write, there is no parameter to change that, and `restrict` looks only at the root.
+- Design: accept that the window exists, and let nothing from it survive. When Windows reports the disk as RAW:
+  1. Attach, format and `restrict` as today, but add no folder or letter.
+  2. Run the normal `detach`, then connect again to the same running target. The disk device goes away, and every handle opened in the
+     window with it. No new Windows behaviour is needed: this is `off` followed by `on`, which the smoke test already does.
+  3. The root now comes up closed. Remove everything in it except `System Volume Information`. Links are deleted, never followed.
+     Nothing can be lost, as the owner has never had access.
+  4. In `System Volume Information`, delete links, and make Administrators the owner of the folder and of each item with
+     `icacls /setowner /L`, one item at a time. An owner can always change an access list, so this comes before the next check.
+  5. Read every access list with `icacls /save /T`. Any account other than SYSTEM, Administrators and the owner refuses the `on`, with the path
+     in the error.
+  6. Only then add the folder or letter.
+- A failure or crash halfway must not leave a vault that looks finished, because the next `on` would skip these steps. The
+  service owns the disk, so it can prevent that without Windows: if sector 0 has no `55 AA` signature when the vault opens, the server
+  keeps writes to sector 0 in memory and answers reads from there. It writes the sector to the file after step 5. Until then
+  the file still reads as RAW, and the next `on` formats it again.
+- Assumed: Windows puts only SYSTEM and Administrators on what it creates in `System Volume Information`. If not, the first `on` of
+  every new vault fails with the path and the access list in the error, and existing vaults are not affected.
+- Left over: an account that keeps racing can make a first `on` fail. It cannot keep access.
+- Rejected: requiring an exact list of root entries (it breaks on any extra Windows file); taking the disk offline and online
+  (a path no release has used on a fresh disk); shipping a formatted image and growing it (more unproven steps).
+- Files: `src/mount.rs`, `src/volume_acl.rs`, a new `src/fresh_volume.rs` for steps 3 to 5, `src/server.rs` (sector 0).
+- Tests: `tests/redteam.rs::rt_09_restrict_leaves_no_foreign_grant_below_the_root` replays only `restrict`'s arguments and cannot see a
+  later step, so move it to `fresh_volume::tests::rt_09_nothing_planted_survives`, with the same planted folder and the same assertion
+  against the real function. The new owner is a parameter there, as only SYSTEM can give files away. Add
+  `rt_09_a_link_is_deleted_not_followed`, `rt_09_a_foreign_entry_that_stays_is_refused` and
+  `server::tests::rt_09_sector_0_reaches_the_file_only_when_committed`. Case: `RT-09-first-on-race.ps1`, an outsider polls for new
+  volumes, opens the root and plants a folder with its own access list while a member turns on a new vault. `SAFE` needs proof that
+  the outsider planted it; if the race was never won, the result is `ERROR`.
+
+### Batch B, in this order
+
+**1. RT-12 residual: silent connections make room.** Status: open.
+- Root cause: connections that have proved nothing count against the same limit as the initiator's, and a new one is the one dropped.
+- Design: keep a list of the connections that have not proved the CHAP secret, oldest first, up to 64. When it is full, shut down the
+  oldest socket and accept the new one. A connection leaves the list when its deadline is lifted (the callback in
+  `serve_stream`) or when it ends. Connections that have proved the secret are never dropped, and only the service's initiator can have
+  one. The 10-second deadline stays.
+- Why not one per process or account: the target cannot see who connects without `unsafe`.
+- Left over: to push out a login, an attacker must open 64 connections in the few milliseconds it takes, over and over.
+- Files: `src/iscsi/mod.rs`.
+- Tests: `tests/redteam_second.rs::rt_12_silent_connections_do_not_lock_out_the_initiator`,
+  `iscsi::tests::rt_12_an_authenticated_session_is_never_dropped_for_a_new_one`. The existing
+  `connections_over_the_cap_are_dropped_until_one_ends` asserts the old rule: change it to expect the oldest one to be dropped. No case.
+
+**2. RT-15: manifests follow the release.** Status: open.
+- Root cause: the version is written in three template files and never replaced.
+- Design: the templates hold the placeholder `0.0.0` in `PackageVersion` and `InstallerUrl`. The script takes the version from the one
+  `rsvault-<version>-x86_64.msi` line in `SHA256SUMS`, stops if there is none or more than one, and fills all three files.
+- Files: `scripts/winget-manifest.ps1`, `packaging/winget/*.yaml`.
+- Test: `tests/redteam_second.rs::rt_15_winget_manifests_name_the_release_they_are_filled_from`. No case.

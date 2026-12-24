@@ -357,7 +357,7 @@ fn rt_12_oversized_login_is_refused_at_the_header() {
 /// This replays restrict's icacls arguments on a temp folder. Secure behaviour: nothing below the root grants
 /// anyone but SYSTEM, Administrators and the owner.
 #[test]
-#[ignore = "RT-09 accepted, see docs/debt.md"]
+#[ignore = "RT-09 open"]
 fn rt_09_restrict_leaves_no_foreign_grant_below_the_root() {
     use std::fs;
     use std::path::Path;
