@@ -10,6 +10,7 @@ mod drive_letters;
 mod location_field;
 mod main_screen;
 mod prompt_dialog;
+mod size_field;
 mod state;
 mod title_bar;
 mod vault_box;

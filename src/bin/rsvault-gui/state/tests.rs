@@ -1,5 +1,5 @@
 use super::*;
-use crate::create_form::{ShowAs, Step};
+use crate::create_form::{ShowAs, SizeUnit, Step};
 use rsvault::ErrorKind;
 
 const ON: State = State::On { free_bytes: None };
@@ -327,7 +327,8 @@ fn creating_leaves_the_other_vaults_usable() {
 fn a_failed_creation_reopens_the_last_step() {
     let mut view = showing(vec![]);
     filled(&mut view, "new");
-    form(&mut view).size = "64M".to_owned();
+    form(&mut view).size = "64".to_owned();
+    form(&mut view).unit = SizeUnit::Mb;
     form(&mut view).show_as = ShowAs::Drive;
     view.confirm();
     view.apply(finished(
@@ -338,7 +339,8 @@ fn a_failed_creation_reopens_the_last_step() {
     ));
     let form = form(&mut view);
     assert_eq!(form.step, Step::Password);
-    assert_eq!((form.name.as_str(), form.size.as_str()), ("new", "64M"));
+    assert_eq!((form.name.as_str(), form.size.as_str()), ("new", "64"));
+    assert_eq!(form.unit, SizeUnit::Mb);
     assert_eq!((form.show_as, form.letter), (ShowAs::Drive, Some('R')));
     assert_eq!(form.error.as_deref(), Some("disk full"));
     assert!(form.password.is_empty() && form.repeat.is_empty());

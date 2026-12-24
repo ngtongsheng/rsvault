@@ -5,7 +5,7 @@ use rsvault::ui::{Alert, Dialog, PasswordField, StepBar, TextField, sizes};
 
 use crate::create_form::{CreateForm, STEPS, Step};
 use crate::dialog::{self, Choice};
-use crate::location_field;
+use crate::{location_field, size_field};
 
 pub fn show(ui: &mut Ui, form: &mut CreateForm) -> Option<Choice> {
     if form.take_step_change() {
@@ -62,7 +62,7 @@ fn name_and_size(ui: &mut Ui, form: &mut CreateForm) -> Response {
     let field = TextField::new("Name", &mut form.name).id(dialog::input_id("name"));
     let name = ui.add(field);
     ui.add_space(sizes::FIELD_GAP);
-    ui.add(TextField::new("Size", &mut form.size).id(dialog::input_id("size")));
+    size_field::show(ui, form);
     ui.add_space(sizes::FIELD_GAP);
     name
 }

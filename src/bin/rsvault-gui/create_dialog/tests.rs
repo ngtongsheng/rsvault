@@ -140,8 +140,8 @@ fn escape_goes_back_to_the_first_field() {
 fn a_held_enter_on_the_next_button_takes_one_step() {
     let mut window = Window::open(vec!['R']);
     window.write("new");
-    // Name, size, Cancel, Next.
-    for _ in 0..3 {
+    // Name, size, MB, GB, TB, Cancel, Next.
+    for _ in 0..6 {
         window.press(Key::Tab);
     }
     window.down(Key::Enter);

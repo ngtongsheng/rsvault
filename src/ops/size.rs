@@ -1,6 +1,7 @@
 //! Vault sizes as people type them, shared by the CLI and the window.
 
-const MIN_SIZE: u64 = 8 << 20;
+/// The smallest vault, in bytes.
+pub const MIN_SIZE: u64 = 8 << 20;
 
 /// Parses `64M`, `1G`, `512K` or plain bytes; the result is whole 512-byte sectors and at least 8 MiB.
 pub fn parse_size(text: &str) -> Result<u64, String> {
