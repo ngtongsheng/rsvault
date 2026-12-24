@@ -40,8 +40,8 @@ reconnect, read back with matching hashes.
 *Only loopback iSCSI gives a native NTFS folder with no plaintext on disk and no third-party driver.*
 
 The available iSCSI crates were young and tested only against Linux initiators, so the target in `src/iscsi/` is our
-own and std-only: one connection per session, error recovery level 0, `InitialR2T=Yes`, no digests, one LUN of
-512-byte blocks.
+own, with no iSCSI library behind it: one connection per session, error recovery level 0, `InitialR2T=Yes`, no digests,
+one LUN of 512-byte blocks.
 
 ## Components and trust boundaries
 
@@ -51,7 +51,7 @@ Mounting a disk needs administrator rights, and `on` should not prompt for UAC. 
   the service.
 - **`rsvault-gui.exe`, the Vault window**, also running as the user. It does what the CLI does through the same
   library operations (`src/ops/`); see [The Vault window](#the-vault-window).
-- **The rsvault service**, the same executable run by the Service Control Manager as LocalSystem. It unlocks vaults,
+- **The rsvault service**, `rsvault.exe` run by the Service Control Manager as LocalSystem. It unlocks vaults,
   runs one iSCSI target per vault that is on, drives the initiator through WMI, formats and mounts the volume, and
   holds the keys.
 - **The named pipe `\\.\pipe\rsvault`** between them, one JSON line per request and one per reply.
@@ -59,15 +59,15 @@ Mounting a disk needs administrator rights, and `on` should not prompt for UAC. 
 
 ![Components of rsvault and the trust boundaries between the user, the SYSTEM service, the loopback link and NTFS.](architecture/03-components.svg)
 
-*The CLI runs as the user, the service as SYSTEM; the pipe, the loopback port and the vault file are the boundaries
-an attacker can reach.*
+*The CLI and the window run as the user, the service as SYSTEM; the pipe, the loopback port and the vault file are the
+boundaries an attacker can reach.*
 
 Three boundaries matter. **The pipe**: any local process can try to talk to it, or create a pipe of that name first
 to collect passwords. **The loopback port**: 127.0.0.1 keeps the network out, but every local process can connect to
 it; this is where the worst red-team finding lived. **The vault file**: reading it gives ciphertext, writing it can
 damage it.
 
-The service never opens a path because the client named it. For `on` it impersonates the client, opens the vault file
+The service never trusts a path because the client named it. For `on` it impersonates the client, opens the vault file
 and checks the mount folder with the client's own rights, then serves the open handle, not the path. The mount folder
 and every folder above it are opened without following junctions and held without delete sharing until the mount is done.
 
@@ -81,6 +81,10 @@ which print and prompt for nothing. The window does not run the CLI, so no passw
 processes; it reaches the service over the same named pipe, after the same server check. Operations run on a worker
 thread, and writing a new vault file on a thread of its own, so the window stays responsive. It will not close while a
 vault is being created. Closing it otherwise leaves vaults on, because the service serves them, not the window.
+
+A new vault takes three steps: name and size, folder or drive letter, then the password twice. The window has no
+`--quick`, so it fills every vault it creates. It is drawn with its own square, flat egui components in `src/ui/`;
+[ui.md](ui.md) describes them.
 
 The password fields keep the typed text in one wiped-on-drop buffer and hand egui only bullets. What that does not
 cover is listed in [SECURITY.md](../SECURITY.md#known-limitations). The released build has no console, so if the window
@@ -100,8 +104,8 @@ A vault is one preallocated file in three parts. The full layout is in [format.m
   filesystem, mount adapter), the Argon2id costs, a 32-byte salt, a 24-byte nonce, the data offset and size, and the
   80-byte wrapped master key (64 bytes of ciphertext, 16-byte tag).
 - **Data area.** Sector `n` lives at file offset `1048576 + n * 512`.
-- **Backup header.** The same 177 bytes. If the primary is damaged, unlock uses the backup and warns; it never
-  rewrites the primary.
+- **Backup header.** The same 177 bytes. If the primary is damaged, unlock uses the backup and never rewrites the
+  primary. `rsvault on` then prints a warning (not with `--json`); the Vault window shows none.
 
 The factor byte is reserved for a keyfile or FIDO2 factor; today only 0, password only, is accepted. The filesystem
 and adapter tags let a future macOS build refuse a Windows vault cleanly. `create` fills the data area with
@@ -159,7 +163,7 @@ Writes run the same path in reverse, encrypting a copy of the sectors before the
 *`on` checks the caller, unlocks the vault, serves it with a fresh CHAP secret, then mounts and locks down the
 volume.*
 
-1. The CLI creates the empty mount folder as the user and asks for the password.
+1. The CLI creates the empty mount folder as the user (none is needed for a drive letter) and asks for the password.
 2. It sends nothing unless the pipe's server process is the rsvault service, so a squatter gets no password.
 3. The service impersonates the client and opens a marker file that the `rsvault Users` group and the installing
    user can read: the access test.
@@ -168,13 +172,13 @@ volume.*
    vault file, which nobody else may then write, and checks and holds the mount folder.
 5. It unlocks the vault without holding a lock that others need, binds a free loopback port, draws a target name and
    a CHAP secret at random and starts the target.
-6. Over WMI it starts the iSCSI service, turns off volume auto-mount for the duration, adds the portal and connects
-   with one-way CHAP, not persistent, so Windows does not store the secret.
+6. It starts the iSCSI service over WMI, turns volume auto-mount off in the registry for the duration, then adds the
+   portal and connects over WMI with one-way CHAP, not persistent, so Windows does not store the secret.
 7. It waits up to 10 seconds for the disk; on the first `on` it creates an MBR, one partition and NTFS,
    closes the root, reconnects the disk and removes whatever another account put there meanwhile.
 8. It sets the volume root's access list to owner, SYSTEM and Administrators, reads it back, and only then adds the
    folder or drive letter.
-9. The CLI opens the folder in Explorer.
+9. The CLI, when run in a terminal, opens the folder in Explorer; so does the window.
 
 If a mount step fails, the service detaches and stops the server, dropping the keys, before it replies.
 
@@ -189,7 +193,7 @@ If a mount step fails, the service detaches and stops the server, dropping the k
 2. It removes the folder or drive letter, takes the disk offline (flushing and dismounting NTFS), disconnects the
    session and removes the portal.
 3. It stops the server: flushes the file, drops the device, which zeroises the keys, and closes the port.
-4. The CLI closes Explorer on the folder and removes the empty mount folder.
+4. The CLI removes the empty mount folder. In a terminal it first closes Explorer on the folder, as the window does.
 
 Unmounting first means Windows never loses a disk it still has mounted. But a failed unmount must not keep the keys
 alive, as an early version did, so the server stop runs regardless and the error says the folder may still be
@@ -263,22 +267,22 @@ The defects that mattered:
   who is watching for new volumes can create a folder with its own protected access list, and kept that access
   afterwards. The window is still there, but nothing from it survives: the disk is reconnected, which ends open
   handles, and the volume is emptied before the owner gets it. The partition table reaches the vault file only then.
-- **RT-04, medium: the KDF cost is read before the header is authenticated.** A header edited to the maximum costs
-  made the next unlock use up to 4 GiB and a lot of CPU, while other requests waited. The limits are now the costs in
-  use, and unlocking holds up nobody else's requests.
+- **RT-04, medium: the KDF cost is read before the header is authenticated.** A header edited to the maximum costs made
+  the next unlock use up to 4 GiB and a lot of CPU, while other requests waited. The limits are now the costs in use,
+  and unlocking no longer holds up `off` or `status`; another `on` waits its turn for the one key derivation.
 - **Lower items** (a squattable fixed port range, helpers started by bare name, an owner SID taken from a process id,
   a pipe members could serve, an unbounded log that everyone could read) are fixed as well.
 
-A second review of v0.3.0, by an attacker who had not seen the first report, found nothing critical or high. It
-reported five issues, three of them already known. New were the names of vaults that are on, readable by any account
-(RT-14), and winget manifests tied to one old release (RT-15). Everything open from both reviews was then fixed, or
-documented where there is no clean fix. An elevated run reproduced four of these on v0.3.0 and showed them closed: the
-held ports (RT-02), the shared name (RT-07), the first-`on` race (RT-09) and the vault names (RT-14). The rest of that
-round rests on code reading and tests. One of the limits without a clean fix is worth knowing. A target makes room for a
-new connection by dropping the oldest one that has not proved the secret (RT-12). That ends the lockout by idle
-connections, but the check of the fix showed that a flood of new ones still pushes out our own login. A quicker login
-and a longer list make that harder, not impossible: the target cannot tell who connects, so the flood is documented as
-a known limit.
+A second review of v0.3.0 found nothing critical or high. Its reviewer had not seen the first report, but had seen a
+project planning page that said known gaps existed, without naming them. It reported five issues, three of them already
+known. New were the names of vaults that are on, readable by any account (RT-14), and winget manifests tied to one old
+release (RT-15). Everything open from both reviews was then fixed, or documented where there is no clean fix. An
+elevated run reproduced four of these on v0.3.0 and showed them closed: the held ports (RT-02), the shared name (RT-07),
+the first-`on` race (RT-09) and the vault names (RT-14). The rest of that round rests on code reading and tests. One of
+the limits without a clean fix is worth knowing. A target makes room for a new connection by dropping the oldest one
+that has not proved the secret (RT-12). That ends the lockout by idle connections, but the check of the fix showed that
+a flood of new ones still pushes out our own login. A quicker login and a longer list make that harder, not impossible:
+the target cannot tell who connects, so the flood is documented as a known limit.
 
 ## Lessons
 
@@ -297,7 +301,7 @@ a known limit.
   `READ ` inside `DENIED-READ `. Running every case against the unfixed build too, where it must say VULNERABLE, is
   what gives a SAFE result its meaning.
 - **Order matters.** Write the headers after the fill, drop the keys even when the
-  unmount fails. Both came from a review finding and cost a few lines.
+  unmount fails. The second came from a review finding; each costs a few lines.
 
 ## Performance
 

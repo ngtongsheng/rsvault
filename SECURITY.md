@@ -78,7 +78,8 @@ front ends, the `rsvault` command and the Vault window (`rsvault-gui.exe`).
 
 ## Review status
 No outside human has reviewed rsvault. The findings above come from two attacker-style reviews done by the project's
-own agents; the second one did not see the report of the first. Fixes are checked by automated tests, and what needs a
+own agents. The second one's reviewer had not seen the first report, but had seen a project planning page that said
+known gaps existed, without naming them. Fixes are checked by automated tests, and what needs a
 real mount by an elevated run on one machine. The run for the second review reproduced RT-02, RT-07, RT-09 and RT-14 on
 v0.3.0 and showed them closed by the fixes. Not every finding has a live case: the fixes for RT-04, RT-05, RT-10,
 RT-12 and the service pipe and log were not attacked in that run. Treat rsvault as unreviewed software and do not rely on
