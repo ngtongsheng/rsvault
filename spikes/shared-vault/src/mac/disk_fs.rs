@@ -1,7 +1,7 @@
 //! A filesystem with one file, `disk.img`: the unlocked vault as a raw disk.
 
 use std::ffi::OsStr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -41,10 +41,12 @@ pub struct DiskFs {
     pub size: u64,
     pub uid: u32,
     pub gid: u32,
-    /// The client never drops its cache for a change it made itself, as this stays the same for those.
+    /// Always the same while the vault is being opened, so that the client keeps its cache.
     pub modified: SystemTime,
-    /// Seconds added to `modified`, so that the client drops its cache when something was hidden or shown.
-    pub version: Arc<AtomicU64>,
+    /// The boot region is hidden, so the client must not answer from its cache: the image changes all the time.
+    /// Once is not enough. The client takes a change that comes with the reply to a write for its own, and each write
+    /// of the volume's flags puts the real boot sector in the cache again.
+    pub closed: Arc<AtomicBool>,
     /// Lets every account in, to show what the protection is for.
     pub open_to_all: bool,
 }
@@ -59,7 +61,10 @@ impl DiskFs {
         if self.open_to_all {
             perm |= (perm >> 3) | (perm >> 6);
         }
-        let modified = self.modified + Duration::from_secs(self.version.load(Ordering::SeqCst));
+        let modified = match self.closed.load(Ordering::SeqCst) {
+            true => SystemTime::now(),
+            false => self.modified,
+        };
         Some(FileAttr {
             ino,
             size,

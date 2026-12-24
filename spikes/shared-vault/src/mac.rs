@@ -10,7 +10,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -161,7 +161,7 @@ pub fn on(
     let started = Instant::now();
     let disk = UnlockedDisk::default();
     let requests = Arc::new(Mutex::new(Requests::default()));
-    let version = Arc::new(AtomicU64::new(0));
+    let closed = Arc::new(AtomicBool::new(false));
     let filesystem = DiskFs {
         disk: Arc::clone(&disk),
         requests: Arc::clone(&requests),
@@ -169,7 +169,7 @@ pub fn on(
         uid: owner.uid(),
         gid: owner.gid(),
         modified: SystemTime::now(),
-        version: Arc::clone(&version),
+        closed: Arc::clone(&closed),
         open_to_all: !protected,
     };
     let mut config = Config::default();
@@ -202,8 +202,7 @@ pub fn on(
         Attach::Protected => {
             let close = || {
                 lock(vault_disk).device().close();
-                // The image has changed, so macOS drops what it kept of it.
-                version.fetch_add(1, Ordering::SeqCst);
+                closed.store(true, Ordering::SeqCst);
             };
             let (attached, started) =
                 open_protected(folder, image, owner.uid(), owner.gid(), close)?;
