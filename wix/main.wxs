@@ -6,7 +6,8 @@
   elevated.
   setup.ps1 runs deferred as SYSTEM: between InstallServices and StartServices it creates the group, adds the
   installing user, locks down the marker and puts the group SID in the service command line; on uninstall (before
-  RemoveFiles) it removes the group and leftover service log. An upgrade keeps the group.
+  RemoveFiles) it removes the group and leftover service log. An upgrade keeps the group, except that replacing
+  rsvault, the old name of the product, removes the group and the service folder of rsvault.
   The installing user is also granted directly, so no sign-out is needed. Only a first install or an upgrade, which
   need an administrator, names that user: any user may start a repair, and it must not let them in. An install run
   as SYSTEM has no such user and grants the group only.
@@ -39,7 +40,7 @@
             InstallScope="perMachine"
             SummaryCodepage="1252" />
 
-        <!-- The old product's uninstall deletes the group, so it must finish before SetupInstall. -->
+        <!-- The old product must be gone before SetupInstall, which removes what an rsvault uninstall leaves. -->
         <MajorUpgrade
             Schedule="afterInstallValidate"
             DowngradeErrorMessage="A newer version of [ProductName] is already installed. Setup will now exit." />

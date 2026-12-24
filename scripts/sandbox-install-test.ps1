@@ -6,14 +6,17 @@
 # The sandbox is a clean Windows, so it catches runtime dependencies that a developer machine hides.
 # -StandardUser launches the install and the `vvault` steps as a new non-admin user, as a user who is not yet elevated
 # does: actions that need admin but run as the caller then fail.
+# -UpgradeFrom installs that rsvault MSI first, and passes only if nothing of rsvault is left once -Msi is installed.
 param(
     [Parameter(Mandatory)][string]$Msi,
+    [string]$UpgradeFrom,
     [switch]$StandardUser,
     [int]$TimeoutSeconds = 600
 )
 
 $ErrorActionPreference = 'Stop'
 $Msi = (Resolve-Path -LiteralPath $Msi).ProviderPath
+if ($UpgradeFrom) { $UpgradeFrom = (Resolve-Path -LiteralPath $UpgradeFrom).ProviderPath }
 
 # The VM and window processes mark a running sandbox. WindowsSandboxServer can linger with none running.
 $vmProcess = 'vmmemWindowsSandbox'
@@ -35,6 +38,7 @@ function Test-VmExit([int]$Seconds) {
 $work = Join-Path $env:TEMP ('vvault-sandbox-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
 Copy-Item -LiteralPath $Msi -Destination (Join-Path $work 'package.msi')
+if ($UpgradeFrom) { Copy-Item -LiteralPath $UpgradeFrom -Destination (Join-Path $work 'previous.msi') }
 
 # msiexec runs from the sandbox's own disk: the installer service may not reach the mapped folder.
 # test.ps1 is what the launching user does; inner.ps1 runs it as the sandbox admin or as a standard user.
@@ -48,9 +52,31 @@ trap { "error=$_" | Set-Content "$Run\result.tmp"; exit 1 }
 $env:TEMP = $Run
 $env:TMP = $Run
 while ($WaitFor -and -not (Test-Path -LiteralPath $WaitFor)) { Start-Sleep -Seconds 1 }
+
+# Everything an installed product shows on the machine, by the name it was installed under.
+function Get-ProductTraces([string]$Name) {
+    if (Get-Service -Name $Name -ErrorAction SilentlyContinue) { 'service' }
+    if (Get-LocalGroup -Name "$Name Users" -ErrorAction SilentlyContinue) { 'group' }
+    if (Test-Path -LiteralPath (Join-Path $env:ProgramFiles $Name)) { 'folder' }
+    $links = Get-ChildItem -LiteralPath ([Environment]::GetFolderPath('CommonPrograms')) -Filter *.lnk -Recurse
+    $shell = New-Object -ComObject WScript.Shell
+    if ($links | Where-Object { $shell.CreateShortcut($_.FullName).TargetPath -like "*\$Name-gui.exe" }) { 'shortcut' }
+    $apps = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    if ($apps | Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq $Name }) { 'app' }
+    if ([Environment]::GetEnvironmentVariable('Path', 'Machine') -like "*\$Name\*") { 'path' }
+}
+
+$previous = @()
+if (Test-Path -LiteralPath "$Run\previous.msi") {
+    $msiexecPrevious = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$Run\previous.msi`" /qn /l*v `"$Run\previous.log`""
+    $previous += "previous_exit=$($msiexecPrevious.ExitCode)"
+    $previous += "previous_traces=$(@(Get-ProductTraces rsvault) -join ' ')"
+}
 $msiexec = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$env:TEMP\package.msi`" /qn /l*v `"$env:TEMP\install.log`""
 $service = Get-Service -Name vvault -ErrorAction SilentlyContinue
 $state = if ($service) { $service.Status } else { 'missing' }
+$traces = "traces=$(@(Get-ProductTraces vvault) -join ' ')"
+$previous += "previous_left=$(@(Get-ProductTraces rsvault) -join ' ')"
 
 # This process started before the install, as a user's open session would: take only the new machine PATH.
 # Its sign-in token cannot show the new group, so only the direct grant lets it through.
@@ -122,6 +148,8 @@ $steps += "uninstall_left=$(@($gui, $shortcut, $private | Where-Object { Test-Pa
     "launcher_admin=$admin"
     "msiexec_exit=$($msiexec.ExitCode)"
     "service=$state"
+    $traces
+    $previous
     "vcruntime140=$(Test-Path "$env:SystemRoot\System32\vcruntime140.dll")"
     "VerifiedAndReputablePolicyState=$((Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy).VerifiedAndReputablePolicyState)"
     $steps
@@ -146,6 +174,7 @@ if ($LASTEXITCODE -ne 0) { throw "reg add CI policy exit $LASTEXITCODE" }
 CiTool.exe --refresh --json | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "CiTool exit $LASTEXITCODE" }
 Copy-Item "$share\package.msi" "$run\package.msi"
+if (Test-Path -LiteralPath "$share\previous.msi") { Copy-Item "$share\previous.msi" "$run\previous.msi" }
 Copy-Item "$share\test.ps1" "$run\test.ps1"
 
 if ($StandardUser) {
@@ -173,7 +202,7 @@ if ($StandardUser) {
     & "$run\test.ps1" -Run $run
 }
 
-foreach ($log in 'install.log', 'uninstall.log') {
+foreach ($log in 'previous.log', 'install.log', 'uninstall.log') {
     if (Test-Path -LiteralPath "$run\$log") { Copy-Item "$run\$log" "$share\$log" }
 }
 Copy-Item "$run\result.tmp" "$share\result.tmp"
@@ -221,7 +250,11 @@ try {
 }
 
 $result | Write-Host
-$installed = $result -contains 'msiexec_exit=0' -and $result -contains 'service=Running'
+$allTraces = 'service group folder shortcut app path'
+$installed = $result -contains 'msiexec_exit=0' -and $result -contains 'service=Running' -and
+    $result -contains "traces=$allTraces"
+$replaced = $result -contains 'previous_left=' -and (-not $UpgradeFrom -or
+    ($result -contains 'previous_exit=0' -and $result -contains "previous_traces=$allTraces"))
 # `status` exits 0 even when the service is out of reach, so the vault must read `off`, not `unknown`.
 $reached = $result -contains 'status_exit=0' -and $result -contains 'create_exit=0' -and
     [bool]($result -match '^reach_output=.*"state":"off"')
@@ -232,7 +265,7 @@ $mountUnsupported = $result -contains 'on_exit=1' -and
 $window = $result -contains 'shortcut_target=True' -and $result -contains 'gui=running'
 $private = $result -contains 'service_folder_closed=True' -and $result -contains 'public_log=False'
 $removed = $result -contains 'uninstall_exit=0' -and $result -contains 'uninstall_left='
-if ($installed -and $reached -and ($mounted -or $mountUnsupported) -and $window -and $private -and $removed) {
+if ($installed -and $replaced -and $reached -and ($mounted -or $mountUnsupported) -and $window -and $private -and $removed) {
     if ($mountUnsupported) { Write-Warning 'the sandbox could not mount the vault; on and off are not proven' }
     Write-Host 'PASS'
     exit 0
