@@ -1,21 +1,22 @@
 //! "Show as": a folder, with the place it goes, or a drive letter.
 
-use eframe::egui::accesskit::Role;
-use eframe::egui::{Id, Key, Modifiers, Rect, Response, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
-use rsvault::ui::{Button, PathField, click_area, focus_ring, sizes, theme};
+use eframe::egui::Ui;
+use rsvault::ui::{ErrorText, OptionGrid, PathField, Segmented, sizes};
 
-use crate::create_form::{CreateForm, ShowAs};
+use crate::create_form::{CreateForm, NO_FREE_LETTER, ShowAs};
 use crate::dialog;
 
 const COLUMNS: usize = 7;
-const LETTER_GAP: f32 = 4.0;
-const GRID_BORDER: f32 = 3.0;
-const GRID_PADDING: f32 = 8.0;
 
 /// Returns true when the user asks for the folder picker.
 pub fn show(ui: &mut Ui, form: &mut CreateForm) -> bool {
     dialog::label(ui, "Show as");
-    show_switch(ui, form);
+    let switch = Segmented::new("Show as", form.show_as)
+        .option(ShowAs::Folder, "Folder")
+        .option(ShowAs::Drive, "Drive");
+    if let Some(picked) = switch.show(ui) {
+        form.show_as = picked;
+    }
     ui.add_space(sizes::PART_GAP);
     match form.show_as {
         ShowAs::Folder => ui
@@ -28,109 +29,45 @@ pub fn show(ui: &mut Ui, form: &mut CreateForm) -> bool {
     }
 }
 
-fn show_switch(ui: &mut Ui, form: &mut CreateForm) {
-    let row = dialog::row(ui, sizes::SWITCH_HEIGHT);
-    let half = vec2(row.width() / 2.0, row.height());
-    let sides = [
-        ("Folder", ShowAs::Folder, row.min),
-        ("Drive", ShowAs::Drive, row.min + vec2(half.x, 0.0)),
-    ];
-    for (label, side, min) in sides {
-        let button = if form.show_as == side {
-            Button::black(label)
-        } else {
-            Button::outlined(label)
-        };
-        let rect = Rect::from_min_size(min, half);
-        if ui.place(rect, button).clicked() {
-            form.show_as = side;
-            form.letters_open = false;
-        }
-    }
-}
-
 fn show_drive(ui: &mut Ui, form: &mut CreateForm) {
-    let rect = dialog::row(ui, sizes::FIELD_HEIGHT);
-    let response = field(ui, rect, "Choose drive letter");
-    let text = form.letter.map_or_else(
-        || "No free letter".to_owned(),
-        |letter| format!("{letter}:"),
-    );
-    let galley = theme::BUTTON.layout(ui.painter(), &text, theme::BLACK, f32::INFINITY);
-    let top = rect.center().y - galley.size().y / 2.0;
-    ui.painter().galley(
-        pos2(rect.left() + sizes::FIELD_PADDING, top),
-        galley,
-        theme::BLACK,
-    );
-    let tip = pos2(rect.right() - 14.0, rect.center().y + 2.5);
-    ui.painter().add(Shape::convex_polygon(
-        vec![tip + vec2(-4.0, -5.0), tip + vec2(4.0, -5.0), tip],
-        theme::BLACK,
-        Stroke::NONE,
-    ));
-    if response.clicked() {
-        form.letters_open = !form.letters_open;
+    if form.free_letters.is_empty() {
+        ui.add(ErrorText::new(NO_FREE_LETTER));
+        return;
     }
-    if form.letters_open {
-        // Escape closes the grid, not the whole dialog.
-        if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
-            form.letters_open = false;
-        }
-        show_letters(ui, form);
+    let empty = OptionGrid::new("Drive letter", COLUMNS, form.letter);
+    let grid = form.free_letters.iter().fold(empty, |grid, &letter| {
+        grid.option(letter, letter.to_string())
+    });
+    if let Some(picked) = grid.show(ui) {
+        form.letter = Some(picked);
     }
 }
 
-fn show_letters(ui: &mut Ui, form: &mut CreateForm) {
-    ui.add_space(LETTER_GAP);
-    let rows = form.free_letters.len().div_ceil(COLUMNS).max(1) as f32;
-    let height = rows * (sizes::OPTION_HEIGHT + LETTER_GAP) - LETTER_GAP
-        + 2.0 * (GRID_PADDING + GRID_BORDER);
-    let grid = dialog::row(ui, height);
-    ui.painter().rect_stroke(
-        grid,
-        0.0,
-        Stroke::new(GRID_BORDER, theme::BLACK),
-        StrokeKind::Inside,
-    );
-    let inner = grid.shrink(GRID_PADDING + GRID_BORDER);
-    let width = (inner.width() - (COLUMNS - 1) as f32 * LETTER_GAP) / COLUMNS as f32;
-    let mut picked = None;
-    for (index, &letter) in form.free_letters.iter().enumerate() {
-        let column = (index % COLUMNS) as f32;
-        let row = (index / COLUMNS) as f32;
-        let min = inner.min
-            + vec2(
-                column * (width + LETTER_GAP),
-                row * (sizes::OPTION_HEIGHT + LETTER_GAP),
-            );
-        let rect = Rect::from_min_size(min, vec2(width, sizes::OPTION_HEIGHT));
-        let label = letter.to_string();
-        let button = if form.letter == Some(letter) {
-            Button::black(&label)
-        } else {
-            Button::outlined(&label)
-        };
-        if ui.place(rect, button).clicked() {
-            picked = Some(letter);
-        }
-    }
-    if picked.is_some() {
-        form.letter = picked;
-        form.letters_open = false;
-    }
-}
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
 
-/// A clickable box that looks like an input.
-fn field(ui: &Ui, rect: Rect, label: &str) -> Response {
-    let response = click_area(ui, rect, Id::unique(label), Role::Button, label);
-    let line = if response.hovered() {
-        Stroke::new(sizes::STRONG_LINE, theme::BLACK)
-    } else {
-        theme::ink_line()
-    };
-    ui.painter()
-        .rect_stroke(rect, 0.0, line, StrokeKind::Inside);
-    focus_ring(ui.painter(), rect, &response, theme::RED);
-    response
+    use eframe::egui::Context;
+    use eframe::egui::accesskit::Role;
+    use rsvault::ui::theme;
+
+    use super::*;
+
+    #[test]
+    fn says_so_when_no_drive_letter_is_free() {
+        let ctx = Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let mut form = CreateForm::new(PathBuf::from(r"C:\vaults"), vec![]);
+        form.show_as = ShowAs::Drive;
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            show(ui, &mut form);
+        });
+        let update = output.platform_output.accesskit_update.take();
+        output.drop_without_applying_deltas();
+        let told = update.expect("accessibility tree").nodes;
+        assert!(told.iter().any(|(_, node)| {
+            node.role() == Role::Alert && node.label() == Some(NO_FREE_LETTER)
+        }));
+    }
 }

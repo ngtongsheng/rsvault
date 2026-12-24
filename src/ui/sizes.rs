@@ -30,6 +30,8 @@ pub const ACTION_HEIGHT: f32 = 44.0;
 pub const FIELD_HEIGHT: f32 = 36.0;
 pub const SWITCH_HEIGHT: f32 = 34.0;
 pub const OPTION_HEIGHT: f32 = 32.0;
+/// Between the cells of an option grid.
+pub const OPTION_GAP: f32 = 4.0;
 pub const MENU_ITEM_HEIGHT: f32 = 48.0;
 pub const MENU_WIDTH: f32 = 164.0;
 pub const ICON_BUTTON: Vec2 = vec2(34.0, 36.0);

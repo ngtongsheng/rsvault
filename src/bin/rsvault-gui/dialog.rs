@@ -4,7 +4,7 @@ use eframe::egui::{
     self, Color32, Id, Key, Margin, Rect, Response, ScrollArea, Sense, Stroke, StrokeKind, Ui,
     UiBuilder, pos2, vec2,
 };
-use rsvault::ui::{Button, forget_input, sizes, theme};
+use rsvault::ui::{Button, ErrorText, forget_input, sizes, theme};
 
 const BODY_PADDING: f32 = 22.0;
 /// The names of every text input a dialog can have.
@@ -35,6 +35,11 @@ impl Inputs {
 
 pub fn input_id(name: &str) -> Id {
     Id::unique(("dialog-input", name))
+}
+
+/// Set when the action is chosen, until the reason for a refusal has been scrolled into view.
+fn reveal_id() -> Id {
+    Id::unique("dialog-reveal-error")
 }
 
 /// Drops the cursor and undo history of every input, once the dialog is closed.
@@ -82,6 +87,9 @@ pub fn show(ui: &mut Ui, action: &str, body: impl FnOnce(&mut Ui) -> Inputs) -> 
     } else {
         None
     });
+    if matches!(choice, Some(Choice::Confirm)) {
+        ui.data_mut(|data| data.insert_temp(reveal_id(), ()));
+    }
     // Typing goes to the field when the dialog opens and after an Enter that was refused.
     if let Some(first) = inputs.first
         && (inputs.submitted || ui.memory(|memory| memory.focused().is_none()))
@@ -114,7 +122,7 @@ fn show_footer(ui: &mut Ui, inner: Rect, top: f32, action: &str) -> Option<Choic
 }
 
 /// Takes a full-width strip of the body.
-pub fn row(ui: &mut Ui, height: f32) -> Rect {
+fn row(ui: &mut Ui, height: f32) -> Rect {
     ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover())
         .0
 }
@@ -125,11 +133,13 @@ fn text(ui: &mut Ui, style: theme::TextStyle, text: &str, color: Color32) {
     ui.painter().galley(area.min, galley, color);
 }
 
-/// The dialog's title and the sentence under it.
-pub fn heading(ui: &mut Ui, title: &str, body: &str) {
+/// The dialog's title and the sentence that may stand under it.
+pub fn heading(ui: &mut Ui, title: &str, caption: Option<&str>) {
     text(ui, theme::DIALOG_TITLE, title, theme::BLACK);
-    ui.add_space(8.0);
-    text(ui, theme::DIALOG_BODY, body, theme::MUTED);
+    if let Some(caption) = caption {
+        ui.add_space(8.0);
+        text(ui, theme::DIALOG_BODY, caption, theme::MUTED);
+    }
     ui.add_space(20.0);
 }
 
@@ -143,8 +153,18 @@ pub fn gap(ui: &mut Ui) {
     ui.add_space(sizes::FIELD_GAP);
 }
 
+/// Why the action was refused or failed, and the space after it.
 pub fn error(ui: &mut Ui, error: Option<&str>) {
-    if let Some(error) = error {
-        text(ui, theme::ERROR, error, theme::RED);
+    let Some(error) = error else {
+        return;
+    };
+    let shown = ui.add(ErrorText::new(error));
+    // It can be below what the dialog shows of a long body.
+    if ui
+        .data_mut(|data| data.remove_temp::<()>(reveal_id()))
+        .is_some()
+    {
+        shown.scroll_to_me(None);
     }
+    gap(ui);
 }

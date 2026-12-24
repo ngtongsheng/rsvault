@@ -1,5 +1,5 @@
 use eframe::egui::accesskit::Role;
-use eframe::egui::{Align2, Color32, Response, Stroke, StrokeKind, Ui, Widget, vec2};
+use eframe::egui::{Align2, Color32, Rect, Response, Stroke, StrokeKind, Ui, Widget, vec2};
 
 use super::interaction::{allocate, click_area, focus_ring};
 use super::{sizes, theme};
@@ -52,7 +52,13 @@ impl Widget for Button<'_> {
         let rect = allocate(ui, vec2(ui.available_width(), sizes::ACTION_HEIGHT));
         let id = ui.scope_id().with(self.label);
         let response = click_area(ui, rect, id, Role::Button, self.label);
+        self.paint(ui, rect, &response);
+        response
+    }
+}
 
+impl Button<'_> {
+    pub(super) fn paint(&self, ui: &Ui, rect: Rect, response: &Response) {
         let painter = ui.painter();
         let is_filled = self.fill == self.line;
         let (fill, line) = match (response.hovered(), is_filled) {
@@ -67,7 +73,6 @@ impl Widget for Button<'_> {
         let galley = theme::BUTTON.layout(painter, self.label, self.text, f32::INFINITY);
         let text = Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size());
         painter.galley(text.min, galley, self.text);
-        focus_ring(painter, rect, &response, theme::RED);
-        response
+        focus_ring(painter, rect, response, theme::RED);
     }
 }

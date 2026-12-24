@@ -18,6 +18,16 @@ pub fn click_area(ui: &Ui, rect: Rect, id: Id, role: Role, label: &str) -> Respo
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// Gives screen readers content that is only read, never used. The id comes from the drawing order, so the same text
+/// may stand twice.
+pub(super) fn describe(ui: &mut Ui, rect: Rect, role: Role, label: &str) -> Response {
+    let id = ui.next_auto_id();
+    ui.skip_ahead_auto_ids(1);
+    let response = ui.interact(rect, id, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(role, ui.is_enabled(), label));
+    response
+}
+
 /// The keyboard focus outline, just outside `rect`.
 pub fn focus_ring(painter: &Painter, rect: Rect, response: &Response, color: Color32) {
     if response.has_focus() {

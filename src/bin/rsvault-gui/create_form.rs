@@ -9,6 +9,7 @@ use zeroize::Zeroizing;
 use crate::drive_letters;
 
 const DEFAULT_SIZE: &str = "1G";
+pub const NO_FREE_LETTER: &str = "No drive letter is free.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShowAs {
@@ -24,7 +25,6 @@ pub struct CreateForm {
     pub folder: PathBuf,
     pub free_letters: Vec<char>,
     pub letter: Option<char>,
-    pub letters_open: bool,
     pub password: Password,
     pub repeat: Password,
     pub error: Option<String>,
@@ -39,7 +39,6 @@ impl CreateForm {
             folder,
             letter: drive_letters::preselect(&free_letters),
             free_letters,
-            letters_open: false,
             password: Password::default(),
             repeat: Password::default(),
             error: None,
@@ -67,7 +66,7 @@ impl CreateForm {
                 None,
             ),
             ShowAs::Drive => {
-                let letter = self.letter.ok_or("No drive letter is free.")?;
+                let letter = self.letter.ok_or(NO_FREE_LETTER)?;
                 (None, None, Some(letter))
             }
         };
@@ -145,6 +144,15 @@ mod tests {
         assert_eq!(new.drive, None);
         assert_eq!(password.as_str(), "dummy");
         assert!(form.password.is_empty() && form.repeat.is_empty());
+    }
+
+    #[test]
+    fn a_drive_vault_cannot_be_made_without_a_free_letter() {
+        let mut form = form("a", "8M");
+        form.free_letters.clear();
+        form.letter = None;
+        form.show_as = ShowAs::Drive;
+        assert_eq!(refusal(form), NO_FREE_LETTER);
     }
 
     #[test]

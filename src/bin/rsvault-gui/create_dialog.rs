@@ -1,7 +1,7 @@
 //! The "New vault" dialog.
 
 use eframe::egui::Ui;
-use rsvault::ui::{PasswordField, TextField};
+use rsvault::ui::{Alert, PasswordField, TextField};
 
 use crate::create_form::CreateForm;
 use crate::dialog::{self, Choice, Inputs};
@@ -11,7 +11,7 @@ pub fn show(ui: &mut Ui, form: &mut CreateForm) -> Option<Choice> {
     let mut browse = false;
     let choice = dialog::show(ui, "Create", |ui| {
         let mut inputs = Inputs::default();
-        dialog::heading(ui, "New vault", "A lost password cannot be recovered.");
+        dialog::heading(ui, "New vault", None);
 
         for (label, id, text) in [
             ("Name", "name", &mut form.name),
@@ -35,6 +35,7 @@ pub fn show(ui: &mut Ui, form: &mut CreateForm) -> Option<Choice> {
         }
 
         dialog::error(ui, form.error.as_deref());
+        ui.add(Alert::new("A lost password cannot be recovered."));
         inputs
     });
     if browse { Some(Choice::Browse) } else { choice }
