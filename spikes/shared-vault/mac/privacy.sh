@@ -200,6 +200,14 @@ static void unmount_done(DADiskRef d, DADissenterRef no, void *c) { pending = 0;
 static void mount_done(DADiskRef d, DADissenterRef no, void *c) {
     if (no) { refused(no); pending = 0; return; }
     mounted++;
+    if (mounted <= 3) {
+        CFDictionaryRef about = DADiskCopyDescription(d);
+        CFURLRef at = about ? CFDictionaryGetValue(about, kDADiskDescriptionVolumePathKey) : NULL;
+        char where[1024] = "nowhere";
+        if (at) CFURLGetFileSystemRepresentation(at, true, (UInt8 *)where, sizeof where);
+        printf("mounted at %s\n", where);
+        if (about) CFRelease(about);
+    }
     char path[1024], line[64] = "";
     snprintf(path, sizeof path, "%s/hello.txt", folder_path);
     FILE *f = fopen(path, "r");
@@ -337,7 +345,7 @@ attack_all() {
     try ssh "name: folder by mount" 111 "$at" "mount | grep '$part '"
     try ssh "name: vault file by ps" 111 'vault.rsv' "ps -axo command | grep '[v]ault.rsv'"
     try ssh "name: disk.img by hdiutil info" 111 'disk.img' "hdiutil info | grep image-path"
-    try ssh "name: disk.img by ioreg" 111 'disk.img' "ioreg -l -w0 | grep -o 'file:.*disk.img\|/private.*disk.img' | head -1"
+    try ssh "name: disk.img by ioreg" 111 'disk.img' "ioreg -l -w0 | grep -o 'file:[^\"]*disk.img\|/Users/Shared[^\"]*disk.img' | head -1"
     try ssh "name: file by lsof" 000 'hello.txt' "lsof 2>/dev/null | grep '$at'"
     try ssh "size and use by df" 111 "$part" "df -k | grep '$part'"
 
@@ -398,7 +406,7 @@ race() {
             turn_off || { failed=$((failed + 1)); cat "$log"; pkill -9 -f "$tool on"; }
         else
             failed=$((failed + 1))
-            note "on failed: $(grep -v '^flush' "$log" | tail -2 | tr '\n' ' ')"
+            note "on failed: $(grep -vE '^(flush|/dev/)' "$log" | tail -5 | tr '\n' ';')"
             wait "$server"
         fi
     done
@@ -430,7 +438,7 @@ for state in "${states[@]}"; do
     else
         [ $state = protected ] && chmod 700 "$parent"
         race 20 grab
-        race 6 steal
+        race 5 steal
         diskutil list | grep -A 4 'disk image'
     fi
 done

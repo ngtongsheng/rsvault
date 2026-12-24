@@ -5,12 +5,11 @@ mod disk_fs;
 
 use std::error::Error;
 use std::fs::{self, DirBuilder, OpenOptions};
-use std::io;
-use std::io::Read;
+use std::io::{self, BufRead, BufReader, Read};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -29,6 +28,8 @@ const DISKUTIL: &str = "/usr/sbin/diskutil";
 const MOUNT: &str = "/sbin/mount";
 const MOUNT_EXFAT: &str = "/sbin/mount_exfat";
 const UMOUNT: &str = "/sbin/umount";
+/// Built from `mac/mount-guard.c`.
+const MOUNT_GUARD: &str = env!("MOUNT_GUARD");
 /// How long `off` retries an unmount and then waits for the server to end.
 const END_TIMEOUT: Duration = Duration::from_secs(20);
 const END_STEP: Duration = Duration::from_millis(50);
@@ -175,9 +176,8 @@ pub fn on(
     config
         .mount_options
         .push(MountOption::FSName("shared-vault".into()));
-    if !protected {
-        config.acl = SessionACL::All;
-    }
+    // `DiskFs` decides: it lets in the services of macOS that attach the image, which fuser would not.
+    config.acl = SessionACL::All;
     if options.watcher {
         config.mount_options.push(MountOption::AutoUnmount);
     }
@@ -202,10 +202,15 @@ pub fn on(
 
     let image = work.nfs().join(IMAGE_NAME);
     let (folder, image) = (text(&folder)?, text(&image)?);
+    let mut guard = None;
     let attached = match options.attach {
-        Attach::Protected => open_protected(folder, image, owner.uid(), owner.gid(), |shown| {
-            show(vault_disk, &version, shown);
-        })?,
+        Attach::Protected => {
+            let show = |shown| show(vault_disk, &version, shown);
+            let (attached, started) =
+                open_protected(folder, image, owner.uid(), owner.gid(), show)?;
+            guard = Some(started);
+            attached
+        }
         Attach::PlainDiskutil => {
             let how = ["--mountOptions", "nobrowse", "--mountPoint", folder, image];
             run(DISKUTIL, &[&["image", "attach"], &how[..]].concat())?
@@ -226,6 +231,7 @@ pub fn on(
 
     // Ends when `off` unmounts the NFS mount.
     session.join()?;
+    drop(guard);
     if let Some(disk) = disk.get() {
         disk.lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -260,30 +266,71 @@ fn only_ours(path: &Path, uid: u32) -> io::Result<()> {
     Ok(())
 }
 
+/// The process that refuses what others ask of Disk Arbitration for one disk. Ends on drop, or with this process.
+struct MountGuard(Child);
+
+impl MountGuard {
+    /// Returns once it is asked before every mount.
+    fn start(disk: &str) -> io::Result<Self> {
+        let mut guard = Self(
+            Command::new(MOUNT_GUARD)
+                .arg(disk)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()?,
+        );
+        let mut line = String::new();
+        if let Some(output) = &mut guard.0.stdout {
+            BufReader::new(output).read_line(&mut line)?;
+        }
+        if line != "ready\n" {
+            return Err(io::Error::other("the mount guard did not start"));
+        }
+        Ok(guard)
+    }
+
+    fn check(&mut self) -> io::Result<()> {
+        match self.0.try_wait()? {
+            None => Ok(()),
+            Some(status) => Err(io::Error::other(format!("the mount guard ended: {status}"))),
+        }
+    }
+}
+
+impl Drop for MountGuard {
+    fn drop(&mut self) {
+        if let Err(e) = self.0.kill().and_then(|()| self.0.wait()) {
+            eprintln!("could not end the mount guard: {e}");
+        }
+    }
+}
+
 /// Attaches `image` and mounts its partition at `folder` so that no other account gets at the files.
 ///
-/// 1. Attach without mounting, while the partition reads as zeros. macOS finds no filesystem to offer to others.
+/// 1. Attach without mounting, while the partition cannot be read. There is no filesystem to offer to others.
 /// 2. Check that only we can open the device nodes. Nothing was shown before.
-/// 3. Show the partition and mount it ourselves. Disk Arbitration would mount it for others too.
-/// 4. Hide the boot region: whoever unmounts the volume now cannot mount it again.
+/// 3. Have Disk Arbitration refuse to mount or unmount the disk. It would do so for whoever is at the console.
+/// 4. Show the partition and mount it ourselves, without Disk Arbitration.
+/// 5. Hide the boot region: should the volume be unmounted by force, it cannot be mounted again.
 fn open_protected(
     folder: &str,
     image: &str,
     uid: u32,
     gid: u32,
     show: impl Fn(Shown),
-) -> Result<String, Box<dyn Error>> {
+) -> Result<(String, MountGuard), Box<dyn Error>> {
     let attached = run(DISKUTIL, &["image", "attach", "--noMount", image])?;
     let (disk, partition) = attached_disk(&attached)
         .ok_or_else(|| format!("not a disk with one partition: {attached}"))?;
-    let mount = || -> Result<(), Box<dyn Error>> {
+    let mount = || -> Result<MountGuard, Box<dyn Error>> {
         let name = |device: &str| device.trim_start_matches("/dev/").to_owned();
-        let raw = PathBuf::from(format!("/dev/r{}", name(partition)));
         for node in [name(disk), name(partition)] {
             for node in [format!("/dev/{node}"), format!("/dev/r{node}")] {
                 only_ours(Path::new(&node), uid)?;
             }
         }
+        let mut guard = MountGuard::start(&name(disk))?;
+        let raw = PathBuf::from(format!("/dev/r{}", name(partition)));
         let shown = Instant::now();
         show(Shown::Everything);
         wait_for_boot_sector(&raw, true)?;
@@ -298,6 +345,7 @@ fn open_protected(
         show(Shown::NoBootRegion);
         mounted?;
         wait_for_boot_sector(&raw, false)?;
+        guard.check()?;
         if disk_at(&run(MOUNT, &[])?, Path::new(folder)) != Some(disk) {
             return Err("the volume is not at its folder".into());
         }
@@ -307,14 +355,19 @@ fn open_protected(
             (done - visible).as_millis(),
             done.elapsed().as_millis()
         );
-        Ok(())
+        Ok(guard)
     };
-    if let Err(e) = mount() {
-        show(Shown::NoPartition);
-        run(HDIUTIL, &["detach", "-force", disk])?;
-        return Err(e);
+    match mount() {
+        Ok(guard) => Ok((attached, guard)),
+        Err(e) => {
+            show(Shown::NoPartition);
+            if disk_at(&run(MOUNT, &[])?, Path::new(folder)).is_some() {
+                run(UMOUNT, &["-f", folder])?;
+            }
+            run(HDIUTIL, &["detach", "-force", disk])?;
+            Err(e)
+        }
     }
-    Ok(attached)
 }
 
 /// Waits until the first sector of the partition `raw` reads as zeros, or as something else if `shown`. The layers
@@ -392,9 +445,15 @@ pub fn off(folder: &Path) -> Result<(), Box<dyn Error>> {
     }
 
     let started = Instant::now();
-    // Not by the folder: another account may have unmounted the volume.
+    // Without Disk Arbitration, which a protected vault has refusing.
+    if disk_at(&mounts, &folder).is_some() {
+        retry(|| run(UMOUNT, &[text(&folder)?]).map(drop))?;
+    }
+    // Not found by the folder: another account may have unmounted the volume.
     if let Some(disk) = disk_of_image(&run(HDIUTIL, &["info"])?, &nfs.join(IMAGE_NAME)) {
-        run(HDIUTIL, &["detach", disk])?;
+        // Another account may keep it busy, but with nothing mounted there is nothing to lose.
+        retry(|| run(HDIUTIL, &["detach", disk]).map(drop))
+            .or_else(|_| run(HDIUTIL, &["detach", "-force", disk]).map(drop))?;
     }
     let detached = Instant::now();
     // The image may stay open for a moment after the disk is gone.

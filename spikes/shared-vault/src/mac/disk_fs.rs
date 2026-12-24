@@ -6,9 +6,9 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use fuser::{
-    Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo, LockOwner,
-    OpenFlags, ReplyAttr, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyWrite,
-    Request, SetAttr, WriteFlags,
+    AccessFlags, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation,
+    INodeNo, LockOwner, OpenFlags, ReplyAttr, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry,
+    ReplyOpen, ReplyWrite, Request, SetAttr, WriteFlags,
 };
 
 use crate::disk_file::DiskFile;
@@ -17,6 +17,8 @@ use crate::vault::EncryptedDevice;
 
 pub const IMAGE_NAME: &str = "disk.img";
 const IMAGE: INodeNo = INodeNo(2);
+/// Accounts of people start here; below are root and the services of macOS.
+const FIRST_ACCOUNT: u32 = 500;
 const TTL: Duration = Duration::from_secs(1);
 
 pub type VaultDisk = DiskFile<GuardedDisk<EncryptedDevice>>;
@@ -77,12 +79,22 @@ impl DiskFs {
         })
     }
 
-    fn count(&self, req: &Request, add: impl FnOnce(&mut Requests)) {
-        let mut requests = self.requests.lock().unwrap_or_else(PoisonError::into_inner);
-        add(&mut requests);
-        if !requests.uids.contains(&req.uid()) {
-            requests.uids.push(req.uid());
-        }
+    fn count(&self, add: impl FnOnce(&mut Requests)) {
+        add(&mut self.requests.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+
+    /// Whether the request comes from the account of somebody else.
+    fn refuses(&self, req: &Request, what: &str) -> bool {
+        let uid = req.uid();
+        let refused =
+            !self.open_to_all && uid.is_some_and(|uid| uid != self.uid && uid >= FIRST_ACCOUNT);
+        self.count(|requests| {
+            if !requests.uids.contains(&uid) {
+                eprintln!("first request from user {uid:?}: {what}, refused: {refused}");
+                requests.uids.push(uid);
+            }
+        });
+        refused
     }
 
     fn with_disk<T>(
@@ -103,7 +115,17 @@ impl DiskFs {
 }
 
 impl Filesystem for DiskFs {
-    fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
+    fn access(&self, req: &Request, _ino: INodeNo, _mask: AccessFlags, reply: ReplyEmpty) {
+        match self.refuses(req, "access") {
+            true => reply.error(Errno::EACCES),
+            false => reply.ok(),
+        }
+    }
+
+    fn lookup(&self, req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
+        if self.refuses(req, "lookup") {
+            return reply.error(Errno::EACCES);
+        }
         match self.attr(IMAGE) {
             Some(attr) if parent == INodeNo::ROOT && name == IMAGE_NAME => {
                 reply.entry(&TTL, &attr, Generation(0));
@@ -140,12 +162,15 @@ impl Filesystem for DiskFs {
 
     fn open(
         &self,
-        _req: &Request,
+        req: &Request,
         _ino: INodeNo,
         _flags: OpenFlags,
         _kill_suid_gid: bool,
         reply: ReplyOpen,
     ) {
+        if self.refuses(req, "open") {
+            return reply.error(Errno::EACCES);
+        }
         reply.opened(FileHandle(0), FopenFlags::FOPEN_KEEP_CACHE);
     }
 
@@ -160,7 +185,10 @@ impl Filesystem for DiskFs {
         _lock_owner: Option<LockOwner>,
         reply: ReplyData,
     ) {
-        self.count(req, |requests| requests.reads += 1);
+        if self.refuses(req, "read") {
+            return reply.error(Errno::EACCES);
+        }
+        self.count(|requests| requests.reads += 1);
         match self.with_disk(ino, |disk| disk.read(offset, size as usize)) {
             Ok(bytes) => reply.data(&bytes),
             Err(e) => reply.error(e),
@@ -179,7 +207,10 @@ impl Filesystem for DiskFs {
         _lock_owner: Option<LockOwner>,
         reply: ReplyWrite,
     ) {
-        self.count(req, |requests| requests.writes += 1);
+        if self.refuses(req, "write") {
+            return reply.error(Errno::EACCES);
+        }
+        self.count(|requests| requests.writes += 1);
         match self.with_disk(ino, |disk| disk.write(offset, data)) {
             Ok(()) => reply.written(data.len() as u32),
             Err(e) => reply.error(e),
@@ -200,14 +231,14 @@ impl Filesystem for DiskFs {
 
     fn fsync(
         &self,
-        req: &Request,
+        _req: &Request,
         ino: INodeNo,
         _fh: FileHandle,
         _datasync: bool,
         reply: ReplyEmpty,
     ) {
         let flushed = self.with_disk(ino, DiskFile::flush);
-        self.count(req, |requests| {
+        self.count(|requests| {
             requests.flushes += 1;
             eprintln!(
                 "flush {} after {} writes",
@@ -222,12 +253,15 @@ impl Filesystem for DiskFs {
 
     fn readdir(
         &self,
-        _req: &Request,
+        req: &Request,
         ino: INodeNo,
         _fh: FileHandle,
         offset: u64,
         mut reply: ReplyDirectory,
     ) {
+        if self.refuses(req, "readdir") {
+            return reply.error(Errno::EACCES);
+        }
         if ino != INodeNo::ROOT {
             reply.error(Errno::ENOTDIR);
             return;

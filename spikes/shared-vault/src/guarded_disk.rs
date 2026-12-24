@@ -19,7 +19,7 @@ const VOLUME_DIRTY: u8 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shown {
-    /// The partition table; the partition reads as zeros and cannot be written.
+    /// The partition table; the partition cannot be read or written.
     NoPartition,
     Everything,
     /// All but the boot regions, which read as zeros and keep their content. Written only while mounted.
@@ -109,6 +109,13 @@ impl<D: BlockDevice> BlockDevice for GuardedDisk<D> {
     }
 
     fn read_blocks(&mut self, lba: u64, buf: &mut [u8]) -> io::Result<()> {
+        // An error, not zeros: those would stay in the caches of macOS.
+        if self.shown == Shown::NoPartition && lba >= self.partition_start {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the partition is not shown yet",
+            ));
+        }
         self.disk.read_blocks(lba, buf)?;
         let hidden = self.hidden();
         for (lba, block) in (lba..).zip(buf.chunks_mut(BLOCK_SIZE)) {
@@ -200,6 +207,7 @@ mod tests {
         let mut expected = vec![0; 32];
         expected[1] = 1;
         assert_eq!(seen(&mut disk), expected);
+        assert!(disk.read_blocks(START, &mut [0; BLOCK_SIZE]).is_err());
 
         disk.show(Shown::Everything);
         assert_eq!(seen(&mut disk), (0..32).collect::<Vec<u8>>());
