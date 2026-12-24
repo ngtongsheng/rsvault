@@ -26,7 +26,7 @@ const USAGE: &str = "usage: shared-vault import [--dense] <image> <vault>
        shared-vault export <vault> <image>
        shared-vault info <vault>
        shared-vault on [--watcher] [--diskutil] <vault> <folder>   (macOS, serves until off)
-       shared-vault off [--force] <folder>            (macOS, no password)
+       shared-vault off <folder>   (macOS, no password; also cleans up after a killed server)
 The password is the first line of stdin.";
 
 fn password() -> io::Result<Zeroizing<String>> {
@@ -81,9 +81,7 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             mac::on(Path::new(vault), Path::new(folder), options, password)
         }
         #[cfg(target_os = "macos")]
-        ["off", folder] => mac::off(Path::new(folder), false),
-        #[cfg(target_os = "macos")]
-        ["off", "--force", folder] => mac::off(Path::new(folder), true),
+        ["off", folder] => mac::off(Path::new(folder)),
         _ => Err(USAGE.into()),
     }
 }

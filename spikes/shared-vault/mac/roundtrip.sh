@@ -222,16 +222,17 @@ recovered() {
 
 step "Server killed, cleaned up at once"
 killed_vault
-try 90 "off --force" "$tool" off --force "$mnt"
+try 90 "off" "$tool" off "$mnt"
 recovered
 
 step "Server killed, folder used before the cleanup"
 killed_vault
 try 15 "hdiutil info" hdiutil info
+mount | grep -E 'shared-vault|roundtrip' || true
 try 15 "list the folder" ls "$mnt"
 try 15 "read a file" cat "$mnt/pattern.bin"
 try 15 "write a file" cp "$source/from-mac.txt" "$mnt/after-kill.txt"
-try 90 "off --force" "$tool" off --force "$mnt"
+try 90 "off" "$tool" off "$mnt"
 recovered
 
 step "Server killed with a watcher"
@@ -241,7 +242,7 @@ try 15 "hdiutil info" hdiutil info
 try 15 "list the folder" ls "$mnt"
 try 15 "read a file" cat "$mnt/pattern.bin"
 try 15 "write a file" cp "$source/from-mac.txt" "$mnt/after-kill.txt"
-try 90 "off --force" "$tool" off --force "$mnt"
+try 90 "off" "$tool" off "$mnt"
 recovered
 
 # Last, and allowed to fail: macOS 27 calls hdiutil attach deprecated and names this as its replacement.

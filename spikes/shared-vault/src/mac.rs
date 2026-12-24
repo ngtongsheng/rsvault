@@ -7,6 +7,7 @@ use std::error::Error;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -16,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 use fuser::{Config, MountOption};
 
 use crate::disk_file::DiskFile;
-use crate::mount_listing::{AttachedImage, image_mounted_at, server_socket};
+use crate::mount_listing::{disk_at, server_socket_at};
 use crate::vault;
 use disk_fs::{DiskFs, IMAGE_NAME, Requests, UnlockedDisk};
 
@@ -28,8 +29,10 @@ const UMOUNT: &str = "/sbin/umount";
 const END_TIMEOUT: Duration = Duration::from_secs(20);
 const END_STEP: Duration = Duration::from_millis(50);
 
-/// File in the work folder that holds the path of the server's socket.
-const SOCKET_NOTE: &str = "socket";
+const WORK_FOLDER_PREFIX: &str = "shared-vault-";
+/// File in the work folder with the server's socket on the first line and the folder the vault is open at on the
+/// second, for `off`. `hdiutil info` would tell too, but it can wait for minutes on a server that is gone.
+const NOTE: &str = "open-vault";
 
 /// The server's own folder, closed to other accounts; the NFS mount is in it. Removed on drop.
 struct WorkFolder(PathBuf);
@@ -40,9 +43,10 @@ impl WorkFolder {
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_err(io::Error::other)?
             .as_nanos();
-        let path = std::env::temp_dir()
-            .canonicalize()?
-            .join(format!("shared-vault-{}-{nanos}", std::process::id()));
+        let path = std::env::temp_dir().canonicalize()?.join(format!(
+            "{WORK_FOLDER_PREFIX}{}-{nanos}",
+            std::process::id()
+        ));
         // Fails if the folder exists, so nobody else can have made it.
         DirBuilder::new().mode(0o700).create(&path)?;
         let work = Self(path);
@@ -54,11 +58,13 @@ impl WorkFolder {
         self.0.join("nfs")
     }
 
-    /// Notes where fuser put its socket, so that `off --force` can remove it once the mount table no longer tells.
-    fn note_socket(&self) -> io::Result<()> {
-        let socket = server_socket(&run(MOUNT, &[])?, &self.nfs())
+    fn note(&self, folder: &Path) -> io::Result<()> {
+        let socket = server_socket_at(&run(MOUNT, &[])?, &self.nfs())
             .ok_or_else(|| io::Error::other("the NFS mount is not in the mount table"))?;
-        fs::write(self.0.join(SOCKET_NOTE), text(&socket)?)
+        fs::write(
+            self.0.join(NOTE),
+            format!("{}\n{}", text(&socket)?, text(folder)?),
+        )
     }
 }
 
@@ -73,8 +79,8 @@ impl Drop for WorkFolder {
 /// `remove_dir`, never recursive: a mount that is still there must not be emptied.
 fn remove_work_folder(work: &Path) -> io::Result<()> {
     fs::remove_dir(work.join("nfs"))?;
-    match fs::remove_file(work.join(SOCKET_NOTE)) {
-        // The mount failed before there was a socket to note.
+    match fs::remove_file(work.join(NOTE)) {
+        // The mount failed before there was something to note.
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         removed => removed?,
     }
@@ -148,7 +154,7 @@ pub fn on(
         config.mount_options.push(MountOption::AutoUnmount);
     }
     let session = fuser::spawn_mount(filesystem, work.nfs(), &config)?;
-    work.note_socket()?;
+    work.note(&folder)?;
     let served = Instant::now();
 
     // Only now: the watcher is a fork that keeps a copy of this process's memory, which must not hold keys.
@@ -210,34 +216,71 @@ fn retry(attempt: impl Fn() -> io::Result<()>) -> io::Result<()> {
     }
 }
 
-/// Closes the vault mounted at `folder`. With `force`, cleans up after a server that is gone: writes that had
-/// not reached the vault file are lost.
-pub fn off(folder: &Path, force: bool) -> Result<(), Box<dyn Error>> {
+/// The work folder and server socket of the vault open at `folder`.
+fn find_open(folder: &Path) -> io::Result<Option<(PathBuf, PathBuf)>> {
+    for entry in fs::read_dir(std::env::temp_dir().canonicalize()?)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with(WORK_FOLDER_PREFIX) {
+            continue;
+        }
+        let note = match fs::read_to_string(entry.path().join(NOTE)) {
+            Ok(note) => note,
+            // A vault that is just being opened or closed.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        if let Some((socket, open_at)) = note.split_once('\n')
+            && Path::new(open_at) == folder
+        {
+            return Ok(Some((entry.path(), PathBuf::from(socket))));
+        }
+    }
+    Ok(None)
+}
+
+/// Closes the vault open at `folder`. If its server is gone, cleans up after it: writes that had not reached the
+/// vault file are lost.
+pub fn off(folder: &Path) -> Result<(), Box<dyn Error>> {
     let folder = absolute(folder)?;
-    let AttachedImage { image, disk } =
-        image_mounted_at(&run(HDIUTIL, &["info"])?, &folder).ok_or("no vault is on there")?;
-    let nfs = image.parent().ok_or("the image has no folder")?;
-    let work = nfs.parent().ok_or("the image has no work folder")?;
+    let (work, socket) = find_open(&folder)?.ok_or("no vault is open there")?;
+    let nfs = work.join("nfs");
+    let mounts = run(MOUNT, &[])?;
+    let disk = disk_at(&mounts, &folder);
 
-    if !force {
-        run(HDIUTIL, &["detach", &disk])?;
-        // The image may stay open for a moment after the disk is gone.
-        retry(|| run(UMOUNT, &[text(nfs)?]).map(drop))?;
-        // The server removes its folder last.
-        return Ok(retry(|| match work.try_exists()? {
-            true => Err(io::Error::other("the server did not end")),
-            false => Ok(()),
-        })?);
+    if UnixStream::connect(&socket).is_err() {
+        eprintln!("the server is gone, cleaning up");
+        // The NFS mount first: with nobody to answer it, a detach would wait for it. A watcher may have been here.
+        if server_socket_at(&mounts, &nfs).is_some() {
+            run(UMOUNT, &["-f", text(&nfs)?])?;
+        }
+        if let Some(disk) = disk {
+            run(HDIUTIL, &["detach", "-force", disk])?;
+        }
+        fs::remove_file(&socket)?;
+        fs::remove_dir(socket.parent().ok_or("the socket has no folder")?)?;
+        remove_work_folder(&work)?;
+        return Ok(());
     }
 
-    // The NFS mount first: with nobody to answer it, a detach would wait for it. The watcher may have been here.
-    if server_socket(&run(MOUNT, &[])?, nfs).is_some() {
-        run(UMOUNT, &["-f", text(nfs)?])?;
+    let started = Instant::now();
+    if let Some(disk) = disk {
+        run(HDIUTIL, &["detach", disk])?;
     }
-    run(HDIUTIL, &["detach", "-force", &disk])?;
-    let socket = PathBuf::from(fs::read_to_string(work.join(SOCKET_NOTE))?);
-    fs::remove_file(&socket)?;
-    fs::remove_dir(socket.parent().ok_or("the socket has no folder")?)?;
-    remove_work_folder(work)?;
+    let detached = Instant::now();
+    // The image may stay open for a moment after the disk is gone.
+    retry(|| run(UMOUNT, &[text(&nfs)?]).map(drop))?;
+    let unmounted = Instant::now();
+    // The server removes its folder last.
+    retry(|| match work.try_exists()? {
+        true => Err(io::Error::other("the server did not end")),
+        false => Ok(()),
+    })?;
+    println!(
+        "detach {} ms, unmount {} ms, server end {} ms",
+        (detached - started).as_millis(),
+        (unmounted - detached).as_millis(),
+        unmounted.elapsed().as_millis()
+    );
     Ok(())
 }
