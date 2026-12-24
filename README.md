@@ -17,7 +17,7 @@
 > **Beta.** No outside human has reviewed it, and the vault format and the command line may change before 1.0. There is no recovery key and no reset: **if you lose the password, the files are gone.** Keep backups and do not rely on it for secrets whose loss would be serious.
 
 <p align="center">
-<img src="docs/images/window-locked.png" width="378" alt="The Vault window listing three vaults">
+<img src="docs/images/window-on.png" width="378" alt="The Vault window: the documents vault is on as drive R: and shown in red, photos and taxes are locked">
 </p>
 
 ## Install
@@ -49,14 +49,14 @@ photos     off    -     C:\Users\me\rsvault\photos.rsv     C:\Users\me\rsvault\p
 taxes      off    -     C:\Users\me\rsvault\taxes.rsv      C:\Users\me\rsvault\taxes\
 ```
 
-Turn a vault on (it asks for the password, then opens in Explorer) and off again. This example uses another vault, `projects`, not one of the three above:
+Turn a vault on (it asks for the password, then opens in Explorer) and off again:
 
 ```
-> rsvault on projects
-projects is on at C:\Users\me\rsvault\projects\
+> rsvault on photos
+photos is on at C:\Users\me\rsvault\photos\
 
-> rsvault off projects
-projects is off
+> rsvault off photos
+photos is off
 ```
 
 All the everyday commands:

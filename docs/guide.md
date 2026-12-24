@@ -79,7 +79,9 @@ Command line:
 rsvault on taxes
 ```
 
-<!-- picture: vault on -->
+An on vault in Explorer, here `documents`, shown as drive `R:`:
+
+<img src="images/explorer-on.png" width="387" alt="Explorer showing the files on drive R:, named documents">
 
 ## Work in it
 
@@ -148,13 +150,13 @@ rsvault status
 
 **Restore, when the vault is still on the list:** turn it off, then copy your backup over the vault file, under the same file name.
 
-**Restore on another PC, or after deleting the vault:** there is no command or button to add an existing vault file to the list. This way works as far as the password check:
+**Restore on another PC, or after deleting the vault:** there is no command or button to add an existing vault file to the list. Do this instead:
 
 1. Make a new vault with the smallest size (8 MB). Do not turn it on.
 2. Copy your backup over the new vault's file, under the new file's name.
 3. Turn the vault on with the **backup's** password, not the one you just typed.
 
-In our test, the command line accepted the old password for the swapped file and refused the new one. Turning a vault on after the swap has not been tested, so keep your backup copy until you have seen your files.
+The new vault can have another name, and can be a folder or a drive. We tested this on one PC with the command line: after a drive vault was deleted, its backup opened in a new folder vault with all its files. Keep your backup copy until you have seen yours.
 
 ## If you lose the password
 
