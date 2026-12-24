@@ -428,6 +428,7 @@ pub fn off(folder: &Path) -> Result<(), Box<dyn Error>> {
     if disk_at(&mounts, &folder).is_some() {
         retry(|| run(UMOUNT, &[text(&folder)?]).map(drop))?;
     }
+    let closed = Instant::now();
     // Not found by the folder: another account may have unmounted the volume.
     if let Some(disk) = disk_of_image(&run(HDIUTIL, &["info"])?, &nfs.join(IMAGE_NAME)) {
         // Another account may keep it busy, but with nothing mounted there is nothing to lose.
@@ -436,7 +437,9 @@ pub fn off(folder: &Path) -> Result<(), Box<dyn Error>> {
     }
     let detached = Instant::now();
     // The image may stay open for a moment after the disk is gone.
-    retry(|| run(UMOUNT, &[text(&nfs)?]).map(drop))?;
+    // Every write was flushed to the server, so force loses nothing.
+    retry(|| run(UMOUNT, &[text(&nfs)?]).map(drop))
+        .or_else(|_| run(UMOUNT, &["-f", text(&nfs)?]).map(drop))?;
     let unmounted = Instant::now();
     // The server removes its folder last.
     retry(|| match work.try_exists()? {
@@ -444,8 +447,9 @@ pub fn off(folder: &Path) -> Result<(), Box<dyn Error>> {
         false => Ok(()),
     })?;
     println!(
-        "detach {} ms, unmount {} ms, server end {} ms",
-        (detached - started).as_millis(),
+        "close {} ms, detach {} ms, unmount {} ms, server end {} ms",
+        (closed - started).as_millis(),
+        (detached - closed).as_millis(),
         (unmounted - detached).as_millis(),
         unmounted.elapsed().as_millis()
     );

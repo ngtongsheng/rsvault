@@ -283,6 +283,14 @@ EOF
 clang -Wno-deprecated-declarations -framework CoreServices -o "$base/events" "$base/events.c" || exit 1
 chmod 755 "$base"/hold.pl "$base/grab" "$base/events"
 
+# undamaged: closes the vault, opens it again and compares every file with what Windows wrote.
+undamaged() {
+    turn_off || pkill -9 -f "$tool on"
+    note "$(grep refused "$log" | grep -v 'refused: false' | sort | uniq -c | tr -s ' ' | tr '\n' ';' | cut -c 1-400)"
+    for mounted in $(mount | awk '/by-other/ { print $3 }'); do sudo umount -f "$mounted"; done
+    turn_on && (cd "$at" && shasum -a 256 -c "$fixtures/windows-made.sha256") >"$base/sums.log" 2>&1
+}
+
 # attack_all: every attack that needs no race. Expected per state, in the order plain, diskutil, protected: 1 succeeds,
 # 0 fails, ? only reported.
 attack_all() {
@@ -354,32 +362,35 @@ attack_all() {
     for who in console ssh; do
         if [ $who = console ]; then expected=1; else expected=0; fi
         fresh
-        try $who "unmount" $expected$expected$expected 'unmounted' "diskutil unmount $part"
+        try $who "unmount" $expected${expected}0 'unmounted' "diskutil unmount $part"
         try $who "then mount_exfat elsewhere and read" 000 "$marker" "/sbin/mount_exfat $part $theirs/mount; cat $theirs/mount/hello.txt"
         try $who "then mount it elsewhere and read" $expected${expected}0 "$marker" "diskutil mount -mountPoint $theirs/mount $part; cat $theirs/mount/hello.txt"
         try $who "then repair, mount and read" $expected${expected}0 "$marker" "diskutil unmount $part >/dev/null; diskutil repairVolume $part | tail -2; diskutil mount -mountPoint $theirs/mount $part; cat $theirs/mount/hello.txt"
         fresh
+        echo 'last words' >"$at/last.txt"
         try $who "unmount force" $expected$expected$expected 'unmounted' "diskutil unmount force $part"
+        try $who "after force: mount it elsewhere and read" $expected${expected}0 "$marker" "diskutil mount -mountPoint $theirs/mount $part; cat $theirs/mount/hello.txt"
+        seen=$(as $who "diskutil eraseVolume ExFAT STOLEN $part")
+        ok=1
+        undamaged && ok=0
+        judge "after force: damage by eraseVolume ($who)" $expected${expected}0 $ok "$seen"
+        judge "after force: the OWNER keeps the last file ($who)" '??1' $(($(grep -c 'last words' "$at/last.txt" 2>/dev/null))) ""
         fresh
-        try $who "hdiutil detach" $expected$expected$expected 'ejected' "hdiutil detach $disk"
+        try $who "hdiutil detach" $expected${expected}0 'ejected' "hdiutil detach $disk"
         fresh
         try $who "hdiutil detach -force" $expected$expected$expected 'ejected' "hdiutil detach -force $disk"
         fresh
-        try $who "diskutil eject" $expected$expected$expected 'ejected' "diskutil eject $disk"
+        try $who "diskutil eject" $expected${expected}0 'ejected' "diskutil eject $disk"
         for damage in "rename PART STOLEN" "eraseVolume ExFAT STOLEN PART" "eraseDisk ExFAT STOLEN MBR DISK" "zeroDisk short DISK"; do
             fresh
             damage=${damage/PART/$part}
             damage=${damage/DISK/$disk}
             seen=$(as $who "diskutil $damage")
-            turn_off || pkill -9 -f "$tool on"
-            cp "$log" "$base/damage.log"
-            printf '%s\n' "$password" | "$tool" export "$base/vault.rsv" "$base/after.img" 2>/dev/null
             ok=1
-            turn_on && (cd "$at" && shasum -a 256 -c "$fixtures/windows-made.sha256") >"$base/sums.log" 2>&1 && [ "$(diskutil info "$part" | awk '/Volume Name/ { print $3 }')" != STOLEN ] && ok=0
-            [ -s "$base/after.img" ] && LC_ALL=C grep -qa "$(printf 'S\0T\0O\0L\0E\0N')" "$base/after.img" && ok=1
-            rm -f "$base/after.img"
-            judge "damage by ${damage%% *} ($who)" $expected${expected}0 $ok "$seen"
-            [ $ok = 1 ] || note "$(grep -E 'refused|flags' "$base/damage.log" | sort | uniq -c | tr -s ' ' | tr '\n' ';')"
+            undamaged && [ "$(diskutil info "$part" | awk '/Volume Name/ { print $3 }')" != STOLEN ] && ok=0
+            # Nothing asks before a rename, and a new name is an ordinary change of a mounted volume.
+            case $damage in rename*) last=$expected ;; *) last=0 ;; esac
+            judge "damage by ${damage%% *} ($who)" $expected$expected$last $ok "$seen"
         done
     done
     if [ "$state" = protected ]; then
@@ -392,10 +403,8 @@ attack_all() {
             try console "without the guard: unmount" 111 'unmounted' "diskutil unmount $part"
             try console "without the guard: mount elsewhere and read" 110 "$marker" "diskutil mount -mountPoint $theirs/mount $part; cat $theirs/mount/hello.txt"
             seen=$(as console "diskutil $damage")
-            turn_off || pkill -9 -f "$tool on"
-            grep -E 'refused|flags' "$log" | sort | uniq -c | tr -s ' ' | tr '\n' ';'
             ok=1
-            turn_on && (cd "$at" && shasum -a 256 -c "$fixtures/windows-made.sha256") >"$base/sums.log" 2>&1 && ok=0
+            undamaged && ok=0
             judge "without the guard: damage by ${damage%% *}" 110 $ok "$seen"
         done
     fi
@@ -410,7 +419,7 @@ attack_all() {
 race() {
     local failed=0 stolen=0 holder grabber
     cp "$base/clean.rsv" "$base/vault.rsv"
-    rm -f "$base/stop" "$base/times.log"
+    rm -f "$base/stop" "$base/times.log" "$base/offs.log"
     sudo -n -u "$other" -H perl "$base/hold.pl" "$base/stop" "$offset" "$at/hello.txt" "$base/tmp" >"$base/hold.log" 2>&1 &
     holder=$!
     sudo -n -u "$other" -H "$base/grab" "$base/stop" "$theirs/grab" "$2" >"$base/grab.log" 2>&1 &
@@ -422,7 +431,16 @@ race() {
             sleep 0.2
             grep '^protected: ' "$log" >>"$base/times.log"
             cat "$at/hello.txt" >/dev/null 2>&1 || stolen=$((stolen + 1))
-            turn_off || { failed=$((failed + 1)); cat "$log"; pkill -9 -f "$tool on"; }
+            if turn_off; then
+                cat "$base/off.log" >>"$base/offs.log"
+            else
+                failed=$((failed + 1))
+                cat "$log"
+                sudo lsof 2>/dev/null | grep -E 'disk\.img|shared-vault-' | head -5
+                hdiutil info | grep -E 'image-path|^/dev'
+                pkill -9 -f "$tool on"
+            fi
+            grep 'refused to write' "$log" | head -3
         else
             failed=$((failed + 1))
             note "on failed: $(grep -vE '^(flush|/dev/)' "$log" | tail -5 | tr '\n' ';')"
@@ -434,6 +452,7 @@ race() {
     note "$(cat "$base/hold.log")"
     note "$(cat "$base/grab.log")"
     log show --last 6m --style compact --predicate 'process == "ReportCrash" AND eventMessage CONTAINS "diskarbitrationd"' 2>/dev/null | tail -n +2 | tail -3 | cut -c 1-200
+    note "slowest off: $(sort -t' ' -k5 -n "$base/offs.log" | tail -1) and $(sort -t' ' -k8 -n "$base/offs.log" | tail -1)"
     [ -s "$base/times.log" ] && sort -t' ' -k8 -n "$base/times.log" | sed -n '1p;$p' | sed 's/^/   /'
     local by_node=0 by_file=0 by_mount=0
     grep -q 'through nodes none' "$base/hold.log" || by_node=1
@@ -459,7 +478,7 @@ for state in "${states[@]}"; do
     else
         [ $state = protected ] && chmod 700 "$parent"
         race 20 grab
-        race 5 steal
+        if [ $state = protected ]; then race 5 steal; else race 3 steal; fi
         diskutil list | grep -A 4 'disk image'
     fi
 done

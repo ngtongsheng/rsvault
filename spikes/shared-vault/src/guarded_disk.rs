@@ -6,6 +6,7 @@
 //! its owner, nothing is written.
 
 use std::io;
+use std::time::{Duration, Instant};
 
 use crate::block::{BLOCK_SIZE, BlockDevice};
 
@@ -16,6 +17,10 @@ const CHANGED_WHILE_MOUNTED: [usize; 3] = [106, 107, 112];
 const VOLUME_FLAGS: usize = 106;
 /// Set while a mounted volume has changes that are not complete on the disk.
 const VOLUME_DIRTY: u8 = 2;
+
+/// How long after the volume was last known to be mounted it may still be written. The last writes of an unmount come
+/// when macOS no longer lists the volume, and after the dirty mark is cleared.
+const LATE_WRITES: Duration = Duration::from_secs(1);
 
 /// Whether the volume is mounted for its owner.
 pub type IsMounted = Box<dyn Fn() -> bool + Send>;
@@ -28,6 +33,7 @@ pub struct GuardedDisk<D> {
     is_mounted: IsMounted,
     /// The volume's own dirty mark. An unmount clears it, so while it is set there is no need to ask `is_mounted`.
     dirty: bool,
+    last_mounted: Instant,
 }
 
 impl<D: BlockDevice> GuardedDisk<D> {
@@ -47,6 +53,7 @@ impl<D: BlockDevice> GuardedDisk<D> {
             closed: false,
             is_mounted,
             dirty: false,
+            last_mounted: Instant::now(),
         })
     }
 
@@ -60,8 +67,11 @@ impl<D: BlockDevice> GuardedDisk<D> {
         if !self.closed {
             return Ok(true);
         }
-        if !self.dirty && !(self.is_mounted)() {
-            return Ok(false);
+        if !self.dirty && self.last_mounted.elapsed() >= LATE_WRITES {
+            if !(self.is_mounted)() {
+                return Ok(false);
+            }
+            self.last_mounted = Instant::now();
         }
         for (lba, block) in (lba..).zip(buf.chunks(BLOCK_SIZE)) {
             if lba < self.partition_start + BOOT_REGIONS && !self.keeps_boot_region(lba, block)? {
@@ -112,7 +122,7 @@ impl<D: BlockDevice> BlockDevice for GuardedDisk<D> {
             && let Some(sector) = buf.chunks(BLOCK_SIZE).nth(boot as usize)
         {
             self.dirty = sector[VOLUME_FLAGS] & VOLUME_DIRTY != 0;
-            eprintln!("volume flags {:#x}", sector[VOLUME_FLAGS]);
+            self.last_mounted = Instant::now();
         }
         Ok(())
     }
@@ -214,11 +224,14 @@ mod tests {
         let mut flags = [START as u8; BLOCK_SIZE];
         flags[VOLUME_FLAGS] = VOLUME_DIRTY;
         disk.write_blocks(START, &flags).unwrap();
-        // The unmount: the last data is still on its way, then the mark is cleared.
+        // The unmount: the last data comes before and after the mark is cleared.
         mounted.store(false, Ordering::SeqCst);
+        disk.last_mounted -= LATE_WRITES;
         disk.write_blocks(30, &[0xee; BLOCK_SIZE]).unwrap();
         flags[VOLUME_FLAGS] = 0;
         disk.write_blocks(START, &flags).unwrap();
+        disk.write_blocks(30, &[0xef; BLOCK_SIZE]).unwrap();
+        disk.last_mounted -= LATE_WRITES;
 
         assert!(disk.write_blocks(31, &[0xee; BLOCK_SIZE]).is_err());
         flags[VOLUME_FLAGS] = VOLUME_DIRTY;
