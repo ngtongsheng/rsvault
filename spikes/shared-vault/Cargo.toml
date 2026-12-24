@@ -14,6 +14,10 @@ region = "4.0.2"
 xts-mode = "0.6.0"
 zeroize = "1.9.2"
 
+# Serves the unlocked disk to macOS's own NFS client: no kernel extension.
+[target.'cfg(target_os = "macos")'.dependencies]
+fuser = { version = "0.23.0", features = ["experimental-macos-nfs"] }
+
 [lints.rust]
 unsafe_code = "forbid"
 

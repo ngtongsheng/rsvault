@@ -2,7 +2,13 @@
 
 #[path = "../../../src/block.rs"]
 mod block;
+#[cfg(any(target_os = "macos", test))]
+mod disk_file;
 mod image;
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(any(target_os = "macos", test))]
+mod mount_listing;
 // The whole vault core is borrowed; the spike calls only part of it.
 #[allow(dead_code, reason = "shared with the main crate, unchanged")]
 #[path = "../../../src/vault/mod.rs"]
@@ -13,12 +19,14 @@ use std::io;
 use std::path::Path;
 use std::process::ExitCode;
 
-use vault::KdfParams;
+use vault::{Fill, KdfParams};
 use zeroize::Zeroizing;
 
-const USAGE: &str = "usage: shared-vault import <image> <vault>
+const USAGE: &str = "usage: shared-vault import [--dense] <image> <vault>
        shared-vault export <vault> <image>
        shared-vault info <vault>
+       shared-vault on [--watcher] <vault> <folder>   (macOS, serves until off)
+       shared-vault off [--force] <folder>            (macOS, no password)
 The password is the first line of stdin.";
 
 fn password() -> io::Result<Zeroizing<String>> {
@@ -34,15 +42,21 @@ fn password() -> io::Result<Zeroizing<String>> {
     Ok(password)
 }
 
+fn import(from: &str, to: &str, fill: Fill) -> Result<(), Box<dyn Error>> {
+    image::import(
+        Path::new(from),
+        Path::new(to),
+        password()?.as_bytes(),
+        KdfParams::default(),
+        fill,
+    )
+}
+
 fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
-        ["import", from, to] => image::import(
-            Path::new(from),
-            Path::new(to),
-            password()?.as_bytes(),
-            KdfParams::default(),
-        ),
+        ["import", from, to] => import(from, to, Fill::Sparse),
+        ["import", "--dense", from, to] => import(from, to, Fill::Random),
         ["export", from, to] => {
             image::export(Path::new(from), Path::new(to), password()?.as_bytes())
         }
@@ -54,6 +68,16 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             println!("filesystem: {}", layout.filesystem);
             Ok(())
         }
+        #[cfg(target_os = "macos")]
+        ["on", vault, folder] => mac::on(Path::new(vault), Path::new(folder), false, password),
+        #[cfg(target_os = "macos")]
+        ["on", "--watcher", vault, folder] => {
+            mac::on(Path::new(vault), Path::new(folder), true, password)
+        }
+        #[cfg(target_os = "macos")]
+        ["off", folder] => mac::off(Path::new(folder), false),
+        #[cfg(target_os = "macos")]
+        ["off", "--force", folder] => mac::off(Path::new(folder), true),
         _ => Err(USAGE.into()),
     }
 }

@@ -63,16 +63,19 @@ impl BlockDevice for SparseDisk {
     }
 }
 
-/// Creates a sparse vault at `to` (fails if it exists) holding the content of the raw disk image `from`.
+/// Creates a vault at `to` (fails if it exists) holding the content of the raw disk image `from`. With
+/// `Fill::Random` every sector is sealed, as in a real vault; with `Fill::Sparse` zero sectors are skipped and
+/// only `SparseDisk` reads the result correctly.
 pub fn import(
     from: &Path,
     to: &Path,
     password: &[u8],
     kdf: KdfParams,
+    fill: Fill,
 ) -> Result<(), Box<dyn Error>> {
     let mut image = FileDevice::open(from)?;
     let sectors = image.block_count();
-    vault::create(to, password, sectors, kdf, Fill::Sparse)?;
+    vault::create(to, password, sectors, kdf, fill)?;
 
     let mut disk = SparseDisk::open(to, password)?;
     let mut sector = ZERO_SECTOR;
@@ -134,6 +137,32 @@ mod tests {
 
     use super::*;
 
+    const CHEAP: KdfParams = KdfParams {
+        m_cost_kib: 64,
+        t_cost: 1,
+        p_cost: 1,
+    };
+
+    /// What the Mac mount relies on: plain `unlock`, as in a release, reads a dense vault.
+    #[test]
+    fn a_dense_import_reads_back_without_the_sparse_view() {
+        let dir = std::env::temp_dir().join(format!("shared-vault-dense-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let [from, to] = ["in.img", "vault.rsv"].map(|name| dir.join(name));
+        let mut image = vec![0; 64 * BLOCK_SIZE];
+        image[BLOCK_SIZE..2 * BLOCK_SIZE].fill(0x11);
+        fs::write(&from, &image).unwrap();
+
+        import(&from, &to, b"dummy", CHEAP, Fill::Random).unwrap();
+        let file = OpenOptions::new().read(true).write(true).open(&to).unwrap();
+        let mut disk = vault::unlock(file, b"dummy").unwrap();
+        let mut read = vec![0; image.len()];
+        disk.read_blocks(0, &mut read).unwrap();
+        drop(disk);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(read, image);
+    }
+
     #[test]
     fn import_then_export_gives_the_same_bytes() {
         let dir = std::env::temp_dir().join(format!("shared-vault-{}", std::process::id()));
@@ -145,13 +174,8 @@ mod tests {
         image[..BLOCK_SIZE].fill(0x11);
         image[63 * BLOCK_SIZE..].fill(0x22);
         fs::write(&from, &image).unwrap();
-        let cheap = KdfParams {
-            m_cost_kib: 64,
-            t_cost: 1,
-            p_cost: 1,
-        };
 
-        import(&from, &vault, b"dummy", cheap).unwrap();
+        import(&from, &vault, b"dummy", CHEAP, Fill::Sparse).unwrap();
         export(&vault, &to, b"dummy").unwrap();
 
         let exported = fs::read(&to).unwrap();
