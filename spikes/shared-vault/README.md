@@ -10,8 +10,11 @@ unchanged, on Windows and macOS. From this folder, `cargo run --release -- impor
 into a new sparse vault, `export <vault> <image>` writes the disk back out, and `info <vault>` prints the sector count, the
 first MBR partition and its filesystem name. Each takes the password as the first line of stdin. Import skips all-zero
 sectors, and the spike reads a sector the vault file holds as zeros back as zeros (`SparseDisk` in `src/image.rs`). The
-released rsvault does not, so it cannot read an imported vault correctly, and any code here that serves the disk must open
-it through `SparseDisk`.
+released rsvault does not, so it cannot read a vault imported that way. `import --dense` seals every sector, as rsvault
+does; the result opens with the plain vault code.
+
+**Mac mount.** On macOS, `on <vault> <folder>` opens a dense vault as a folder and serves it until `off <folder>`.
+`mac/roundtrip.sh` tests it, `mac/mount-result.md` has the result.
 
 **Windows disk.** `pwsh -File windows/make-exfat.ps1` starts Windows Sandbox (none may be running), has Windows partition,
 format and fill a 32 MiB disk there, and prints the temp folder that holds `windows-made.img` and the SHA-256 list

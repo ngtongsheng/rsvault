@@ -5,6 +5,7 @@ on:
     branches: [10-rsvault/L17]
     paths:
       - spikes/**
+      - "!spikes/**/*.md"
       - .github/workflows/spike-mac.yml
 
 permissions:
@@ -16,7 +17,8 @@ defaults:
 
 jobs:
   test:
-    runs-on: macos-26
+    # Intel, as Apple silicon runners are the scarce ones.
+    runs-on: macos-26-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
