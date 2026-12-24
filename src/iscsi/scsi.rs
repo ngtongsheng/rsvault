@@ -3,7 +3,7 @@
 
 use crate::block::BLOCK_SIZE;
 
-const VENDOR: &[u8; 8] = b"RSVAULT ";
+const VENDOR: &[u8; 8] = b"VVAULT  ";
 const PRODUCT: &[u8; 16] = b"VAULT DISK      ";
 const REVISION: &[u8; 4] = b"0001";
 const SUPPORTED_VPD_PAGES: [u8; 3] = [0x00, 0x80, 0x83];
@@ -288,7 +288,7 @@ mod tests {
 
     const IDENTITY: Identity = Identity {
         serial: "photos",
-        iqn: "iqn.2026-12.local.rsvault:photos",
+        iqn: "iqn.2026-12.local.vvault:photos",
     };
 
     fn cdb(bytes: &[u8]) -> [u8; 16] {
@@ -457,11 +457,11 @@ mod tests {
         // Header, then the T10 vendor ID designator: ASCII, type 1, length 8 + 6.
         let mut expected = vec![0x00, 0x83, 0x00, 0x00];
         expected.extend_from_slice(&[0x02, 0x01, 0x00, 14]);
-        expected.extend_from_slice(b"RSVAULT photos");
-        // The 32-byte IQN plus its null terminator pads to 36: UTF-8, type 8 of the target device.
-        expected.extend_from_slice(&[0x03, 0x28, 0x00, 36]);
+        expected.extend_from_slice(b"VVAULT  photos");
+        // The 31-byte IQN plus its null terminator pads to 32: UTF-8, type 8 of the target device.
+        expected.extend_from_slice(&[0x03, 0x28, 0x00, 32]);
         expected.extend_from_slice(IDENTITY.iqn.as_bytes());
-        expected.extend_from_slice(&[0; 4]);
+        expected.push(0);
         let body_len = (expected.len() - 4) as u16;
         expected[2..4].copy_from_slice(&body_len.to_be_bytes());
         assert_eq!(data, expected);

@@ -1,4 +1,4 @@
-# Builds target/wix/rsvault-<version>-x86_64.msi with cargo-wix and the pinned WiX v3 toolset.
+# Builds target/wix/vvault-<version>-x86_64.msi with cargo-wix and the pinned WiX v3 toolset.
 # Run from normal PowerShell (no elevation): powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-msi.ps1
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -6,7 +6,7 @@ $ProgressPreference = 'SilentlyContinue'
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $RepoRoot
 
-$WixDir = Join-Path $env:LOCALAPPDATA 'rsvault-tools\wix3'
+$WixDir = Join-Path $env:LOCALAPPDATA 'vvault-tools\wix3'
 foreach ($tool in 'candle.exe', 'light.exe') {
   $path = Join-Path $WixDir $tool
   if (-not (Test-Path -LiteralPath $path)) {
@@ -30,7 +30,7 @@ if ($manifest -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
   throw 'cannot read package version from Cargo.toml'
 }
 $Version = $Matches[1]
-$ExpectedMsi = Join-Path $RepoRoot "target\wix\rsvault-$Version-x86_64.msi"
+$ExpectedMsi = Join-Path $RepoRoot "target\wix\vvault-$Version-x86_64.msi"
 
 $env:WIX = $WixDir
 $env:PATH = "$WixDir;$env:PATH"
@@ -47,7 +47,7 @@ if (-not (Test-Path -LiteralPath $ExpectedMsi)) {
   throw "expected MSI not found: $ExpectedMsi"
 }
 # A VC++ runtime import stops the service starting on a Windows without the redistributable.
-foreach ($name in 'rsvault.exe', 'rsvault-gui.exe') {
+foreach ($name in 'vvault.exe', 'vvault-gui.exe') {
   $Exe = Join-Path $RepoRoot "target\release\$name"
   $exeText = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($Exe))
   if ($exeText -match 'VCRUNTIME140') {

@@ -1,7 +1,7 @@
 //! Warnings, errors, captions and the step bar.
 
 use eframe::egui::Ui;
-use rsvault::ui::{Alert, Button, Caption, ErrorText, StepBar, sizes};
+use vvault::ui::{Alert, Button, Caption, ErrorText, StepBar, sizes};
 
 use crate::{live_and_disabled, side_by_side};
 

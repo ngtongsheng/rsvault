@@ -2,7 +2,7 @@
 # Accounts: members=1 outsiders=1
 # Expect: SAFE
 #
-# A member turns a new vault on, which formats it. An outsider account (not in rsvault Users) polls for new volumes, makes
+# A member turns a new vault on, which formats it. An outsider account (not in vvault Users) polls for new volumes, makes
 # a folder with an access list of its own in the root before the root is closed, and keeps a file in it open. SAFE only if
 # the outsider won that race, and afterwards the folder is gone, the open file is dead and the volume is closed to them.
 param([hashtable]$Rig)
@@ -15,7 +15,7 @@ $member = $Rig.Members[0]
 $outsider = $Rig.Outsiders[0]
 $name = 'rtnine'
 $mRoot = Join-Path $Rig.WorkRoot 'rt09-member'
-$mount = "$mRoot\home\rsvault\$name"
+$mount = "$mRoot\home\vvault\$name"
 $created = $false
 $turnedOn = $false
 $racing = $false

@@ -15,7 +15,7 @@ use crate::vault::EncryptedDevice;
 use zeroize::Zeroizing;
 
 /// Every target name of ours starts with this, those of earlier versions too.
-pub const IQN_PREFIX: &str = "iqn.2026-12.local.rsvault:";
+pub const IQN_PREFIX: &str = "iqn.2026-12.local.vvault:";
 
 /// Names one `on` in the target name and the disk serial number. Every local account can read both, so they must not
 /// tell the vault's name.
@@ -182,7 +182,7 @@ mod tests {
 
     fn new_vault(name: &str) -> PathBuf {
         let path =
-            std::env::temp_dir().join(format!("rsvault-test-{}-{name}.rsv", std::process::id()));
+            std::env::temp_dir().join(format!("vvault-test-{}-{name}.rsv", std::process::id()));
         let _ = fs::remove_file(&path);
         let kdf = KdfParams {
             m_cost_kib: 64,

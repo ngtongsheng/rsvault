@@ -290,7 +290,7 @@ mod tests {
 
     fn chap() -> Chap {
         Chap {
-            username: "iqn.2026-12.local.rsvault:test".to_owned(),
+            username: "iqn.2026-12.local.vvault:test".to_owned(),
             secret: Zeroizing::new("0123456789abcdef".to_owned()),
         }
     }

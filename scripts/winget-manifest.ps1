@@ -11,12 +11,12 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 $Source = Join-Path $RepoRoot 'packaging\winget'
 
 $releases = @(foreach ($line in Get-Content -LiteralPath $Sha256Sums) {
-  if ($line -match '^(\S+)\s+\*?rsvault-(\d+\.\d+\.\d+)-x86_64\.msi$') {
+  if ($line -match '^(\S+)\s+\*?vvault-(\d+\.\d+\.\d+)-x86_64\.msi$') {
     [pscustomobject]@{ Hash = $Matches[1]; Version = $Matches[2] }
   }
 })
 if ($releases.Count -ne 1) {
-  throw "expected one rsvault-<version>-x86_64.msi line in $Sha256Sums, found $($releases.Count)"
+  throw "expected one vvault-<version>-x86_64.msi line in $Sha256Sums, found $($releases.Count)"
 }
 $hash = $releases[0].Hash
 $version = $releases[0].Version

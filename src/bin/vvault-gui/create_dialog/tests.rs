@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use eframe::egui::accesskit::Role;
 use eframe::egui::{Context, Event, Id, Key, Modifiers, RawInput};
-use rsvault::ui::theme;
+use vvault::ui::theme;
 
 use super::*;
 use crate::create_form::{NO_FREE_LETTER, ShowAs};

@@ -38,7 +38,7 @@ pub fn check_on(name: &str) -> Result<OnPlan, Error> {
     if service::service_pid()?.is_none() {
         return Err(Error::new(
             ErrorKind::ServiceUnavailable,
-            "the rsvault service is not running; install rsvault with the MSI installer",
+            "the vvault service is not running; install vvault with the MSI installer",
         ));
     }
     if entry.drive.is_none() {

@@ -1,4 +1,4 @@
-//! The Vault window: every registered vault as a box to click on or off. The work happens in `rsvault::ops`.
+//! The Vault window: every registered vault as a box to click on or off. The work happens in `vvault::ops`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod about_screen;
@@ -17,7 +17,7 @@ mod vault_box;
 mod worker;
 
 use eframe::egui;
-use rsvault::ui::theme;
+use vvault::ui::theme;
 
 const TITLE: &str = "Vault";
 const WINDOW_SIZE: [f32; 2] = [378.0, 672.0];

@@ -35,7 +35,7 @@ fn holds_account(client: &Client, sid: &str) -> io::Result<()> {
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(|e| io::Error::other(format!("random pipe name: {e}")))?;
     let path = format!(
-        r"\\.\pipe\rsvault-account-{:032x}",
+        r"\\.\pipe\vvault-account-{:032x}",
         u128::from_le_bytes(random)
     );
     // First instance only, so this fails if the name exists.

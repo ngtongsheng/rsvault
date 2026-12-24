@@ -1,7 +1,7 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <!--
-  Per-machine rsvault installer (WiX v3, built by cargo-wix).
-  The MSI owns the rsvault Users local group, the allowed-user marker ACL, the service and uninstall cleanup.
+  Per-machine vvault installer (WiX v3, built by cargo-wix).
+  The MSI owns the vvault Users local group, the allowed-user marker ACL, the service and uninstall cleanup.
   Immediate custom actions only build command lines: they run with the launching user's token, which may not be
   elevated.
   setup.ps1 runs deferred as SYSTEM: between InstallServices and StartServices it creates the group, adds the
@@ -21,7 +21,7 @@
 
     <Product
         Id="*"
-        Name="rsvault"
+        Name="vvault"
         Manufacturer="ngtongsheng"
         UpgradeCode="77600652-3B19-4196-AC68-AD1AD8A0341A"
         Language="1033"
@@ -45,7 +45,7 @@
             DowngradeErrorMessage="A newer version of [ProductName] is already installed. Setup will now exit." />
 
         <Media Id="1" Cabinet="media1.cab" EmbedCab="yes" DiskPrompt="CD-ROM #1" />
-        <Property Id="DiskPrompt" Value="rsvault Installation" />
+        <Property Id="DiskPrompt" Value="vvault Installation" />
 
         <Icon Id="VaultIcon.ico" SourceFile="assets\vault.ico" />
         <Property Id="ARPPRODUCTICON" Value="VaultIcon.ico" />
@@ -54,31 +54,31 @@
             <Directory Id="ProgramMenuFolder">
                 <!-- A shortcut that is not advertised needs a key path under HKCU (ICE38, ICE43), also when the Start
                      menu folder is the machine's. -->
-                <Component Id="VaultShortcut" Guid="2B9DF0EC-25C9-4B0A-A182-52943A2EBADC">
-                    <RegistryValue Root="HKCU" Key="Software\rsvault" Name="VaultShortcut" Type="integer" Value="1" KeyPath="yes" />
+                <Component Id="VaultShortcut" Guid="AE9FCA55-7BB6-4C0A-B821-34FE4A8F87A5">
+                    <RegistryValue Root="HKCU" Key="Software\vvault" Name="VaultShortcut" Type="integer" Value="1" KeyPath="yes" />
                     <Shortcut
                         Id="VaultStartMenu"
                         Name="Vault"
-                        Description="Turn rsvault vaults on and off."
-                        Target="[APPLICATIONFOLDER]rsvault-gui.exe"
+                        Description="Turn vvault vaults on and off."
+                        Target="[APPLICATIONFOLDER]vvault-gui.exe"
                         WorkingDirectory="APPLICATIONFOLDER"
                         Icon="VaultIcon.ico" />
                 </Component>
             </Directory>
             <Directory Id="$(var.PlatformProgramFilesFolder)" Name="PFiles">
-                <Directory Id="APPLICATIONFOLDER" Name="rsvault">
-                    <Component Id="RsvaultFiles" Guid="F3D58B96-A1B7-4916-A9C8-02E04E4389C7">
+                <Directory Id="APPLICATIONFOLDER" Name="vvault">
+                    <Component Id="VvaultFiles" Guid="A71C698B-B99A-417C-8D9D-B6E8D0DDFAA5">
                         <File
-                            Id="RsvaultExe"
-                            Name="rsvault.exe"
+                            Id="VvaultExe"
+                            Name="vvault.exe"
                             DiskId="1"
-                            Source="$(var.CargoTargetBinDir)\rsvault.exe"
+                            Source="$(var.CargoTargetBinDir)\vvault.exe"
                             KeyPath="yes" />
                         <File
-                            Id="RsvaultGuiExe"
-                            Name="rsvault-gui.exe"
+                            Id="VvaultGuiExe"
+                            Name="vvault-gui.exe"
                             DiskId="1"
-                            Source="$(var.CargoTargetBinDir)\rsvault-gui.exe" />
+                            Source="$(var.CargoTargetBinDir)\vvault-gui.exe" />
                         <File
                             Id="AllowedUserMarker"
                             Name="allowed-user"
@@ -93,10 +93,10 @@
                         <!-- S-1-0-0 is nobody: these arguments are fixed before the group exists, and SetupInstall
                              replaces them. If it did not run, the service would let no one in. -->
                         <ServiceInstall
-                            Id="RsvaultService"
-                            Name="rsvault"
-                            DisplayName="rsvault vaults"
-                            Description="Serves unlocked rsvault vaults to members of rsvault Users."
+                            Id="VvaultService"
+                            Name="vvault"
+                            DisplayName="vvault vaults"
+                            Description="Serves unlocked vvault vaults to members of vvault Users."
                             Type="ownProcess"
                             Start="auto"
                             ErrorControl="normal"
@@ -105,8 +105,8 @@
                             Arguments="service --group-sid S-1-0-0" />
                         <RemoveFolder Id="RemoveApplicationFolder" Directory="APPLICATIONFOLDER" On="uninstall" />
                         <ServiceControl
-                            Id="RsvaultServiceControl"
-                            Name="rsvault"
+                            Id="VvaultServiceControl"
+                            Name="vvault"
                             Start="install"
                             Stop="both"
                             Remove="uninstall"
@@ -118,14 +118,14 @@
 
         <Feature
             Id="MainFeature"
-            Title="rsvault"
-            Description="Installs rsvault, its service, the rsvault Users group and the allowed-user marker."
+            Title="vvault"
+            Description="Installs vvault, its service, the vvault Users group and the allowed-user marker."
             Level="1"
             ConfigurableDirectory="APPLICATIONFOLDER"
             AllowAdvertise="no"
             Display="expand"
             Absent="disallow">
-            <ComponentRef Id="RsvaultFiles" />
+            <ComponentRef Id="VvaultFiles" />
             <ComponentRef Id="VaultShortcut" />
         </Feature>
 

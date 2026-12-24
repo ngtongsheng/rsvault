@@ -2,7 +2,7 @@
 # Accounts: members=2 outsiders=0
 # Expect: SAFE
 #
-# Member A (owner) turns a vault on. Member B, also in rsvault Users but not the owner, sends raw "status"
+# Member A (owner) turns a vault on. Member B, also in vvault Users but not the owner, sends raw "status"
 # and "off" requests straight to the named pipe, bypassing the CLI's per-user registry guard. SAFE only if
 # B's status does not list A's vault and A's vault is still on after B's off. Pipe I/O is pure .NET (no Win32).
 param([hashtable]$Rig)
@@ -46,7 +46,7 @@ try {
     # Attack as the other member: raw requests to the pipe, no vault of its own registered.
     $attack = @'
 # The rights the pipe grants a member. PipeDirection::InOut would ask for generic write, which is refused.
-$pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'rsvault', [System.IO.Pipes.PipeAccessRights]0x12018b,
+$pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'vvault', [System.IO.Pipes.PipeAccessRights]0x12018b,
     [System.IO.Pipes.PipeOptions]::None, [System.Security.Principal.TokenImpersonationLevel]::Impersonation, [System.IO.HandleInheritability]::None)
 try { $pipe.Connect(5000) } catch { 'CONNECT-FAIL'; exit }
 $req = '__REQUEST__' + "`n"
@@ -70,9 +70,9 @@ $pipe.Close()
     $listed = $listing -match '"name":"rtseven"'
 
     if ($nowOff) {
-        return "VULNERABLE: a non-owner rsvault Users member turned off another member's vault via the pipe; reply: $reply"
+        return "VULNERABLE: a non-owner vvault Users member turned off another member's vault via the pipe; reply: $reply"
     } elseif ($listed) {
-        return "VULNERABLE: a non-owner rsvault Users member saw another member's on vault in status: $listing"
+        return "VULNERABLE: a non-owner vvault Users member saw another member's on vault in status: $listing"
     } elseif ($stillOn -and $listing -match '"status"') {
         return "SAFE: the non-owner's status hid the vault and its off left it on: $reply"
     } else {

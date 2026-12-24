@@ -1,4 +1,4 @@
-//! Every component of `rsvault::ui` in every state: `cargo run --example gallery`. Controls are live; try hover and
+//! Every component of `vvault::ui` in every state: `cargo run --example gallery`. Controls are live; try hover and
 //! keyboard focus by hand. All text in it is made up.
 
 mod actions;
@@ -9,7 +9,7 @@ mod layout;
 mod tokens;
 
 use eframe::egui::{self, ScrollArea, Ui, vec2};
-use rsvault::ui::{Caption, Segmented, sizes, theme};
+use vvault::ui::{Caption, Segmented, sizes, theme};
 
 const WINDOW_SIZE: [f32; 2] = [760.0, 700.0];
 

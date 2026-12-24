@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use rsvault::Error;
-use rsvault::ops::{State, VaultStatus};
-use rsvault::ui::Password;
+use vvault::Error;
+use vvault::ops::{State, VaultStatus};
+use vvault::ui::Password;
 
 use crate::create_form::CreateForm;
 use crate::worker::{Action, Command, Event};

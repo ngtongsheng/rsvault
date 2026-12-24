@@ -1,8 +1,8 @@
-# Owner-run MSI install/uninstall test for rsvault. Run from a normal (non-elevated) PowerShell window:
+# Owner-run MSI install/uninstall test for vvault. Run from a normal (non-elevated) PowerShell window:
 # see docs/msi-install-owner.md. Accept UAC prompts for the MSI install/uninstall and the group edit.
 param(
-    [string]$Msi = 'target\wix\rsvault-0.3.1-x86_64.msi',
-    [string]$LogPath = (Join-Path $env:TEMP 'rsvault-msi-install-test.log')
+    [string]$Msi = 'target\wix\vvault-0.4.0-x86_64.msi',
+    [string]$LogPath = (Join-Path $env:TEMP 'vvault-msi-install-test.log')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -12,12 +12,12 @@ if (-not [IO.Path]::IsPathRooted($Msi)) { $Msi = Join-Path $RepoRoot $Msi }
 $Msi = [IO.Path]::GetFullPath($Msi)
 if (-not [IO.Path]::IsPathRooted($LogPath)) { $LogPath = [IO.Path]::GetFullPath($LogPath) }
 
-$InstallLog = Join-Path $env:TEMP 'rsvault-msi-install.log'
-$UninstallLog = Join-Path $env:TEMP 'rsvault-msi-uninstall.log'
-$InstallDir = Join-Path $env:ProgramFiles 'rsvault'
+$InstallLog = Join-Path $env:TEMP 'vvault-msi-install.log'
+$UninstallLog = Join-Path $env:TEMP 'vvault-msi-uninstall.log'
+$InstallDir = Join-Path $env:ProgramFiles 'vvault'
 $MarkerPath = Join-Path $InstallDir 'allowed-user'
-$ExePath = Join-Path $InstallDir 'rsvault.exe'
-$GroupName = 'rsvault Users'
+$ExePath = Join-Path $InstallDir 'vvault.exe'
+$GroupName = 'vvault Users'
 $DummyPassword = 'dummy'
 
 if (-not (Test-Path -LiteralPath $LogPath)) { Set-Content -LiteralPath $LogPath -Value '' -Encoding UTF8 }
@@ -73,7 +73,7 @@ function ConvertTo-PSStringLiteral([string]$Value) {
     return "'" + ($Value -replace "'", "''") + "'"
 }
 
-function Invoke-RsvaultProcess {
+function Invoke-VvaultProcess {
     param([string]$Exe, [string[]]$Arguments, [string]$StdInLine, [string]$WorkRoot)
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $Exe
@@ -102,7 +102,7 @@ function Invoke-RsvaultProcess {
     $errTask = $proc.StandardError.ReadToEndAsync()
     if (-not $proc.WaitForExit(60000)) {
         try { $proc.Kill() } catch {}
-        throw "rsvault $($Arguments[0]) timed out"
+        throw "vvault $($Arguments[0]) timed out"
     }
     return [pscustomobject]@{
         ExitCode = $proc.ExitCode
@@ -111,9 +111,9 @@ function Invoke-RsvaultProcess {
     }
 }
 
-function Invoke-RsvaultCommand {
+function Invoke-VvaultCommand {
     param([string]$Exe, [string[]]$Arguments, [string]$StdInLine, [string]$WorkRoot, [string]$Label)
-    $result = Invoke-RsvaultProcess -Exe $Exe -Arguments $Arguments -StdInLine $StdInLine -WorkRoot $WorkRoot
+    $result = Invoke-VvaultProcess -Exe $Exe -Arguments $Arguments -StdInLine $StdInLine -WorkRoot $WorkRoot
     if ($result.ExitCode -ne 0) {
         $detail = ($result.StdErr + $result.StdOut).Trim()
         if ($detail.Length -gt 400) { $detail = $detail.Substring(0, 400) }
@@ -155,7 +155,7 @@ function Invoke-VaultCleanup {
     if ($script:VaultCreated -and $script:VaultExe -and $script:TempRoot) {
         try {
             Write-Log 'cleanup: turning smoke vault off'
-            [void](Invoke-RsvaultCommand -Exe $script:VaultExe -Arguments @('off', 'smoke', '--json') -StdInLine $null -WorkRoot $script:TempRoot -Label 'cleanup off smoke')
+            [void](Invoke-VvaultCommand -Exe $script:VaultExe -Arguments @('off', 'smoke', '--json') -StdInLine $null -WorkRoot $script:TempRoot -Label 'cleanup off smoke')
         } catch {
             Write-Log "cleanup: off smoke failed: $_"
         }
@@ -163,7 +163,7 @@ function Invoke-VaultCleanup {
     if ($script:VaultCreated -and $script:VaultExe -and $script:TempRoot) {
         try {
             Write-Log 'cleanup: deleting smoke vault'
-            [void](Invoke-RsvaultCommand -Exe $script:VaultExe -Arguments @('delete', 'smoke', '--yes', '--password-stdin', '--json') -StdInLine $DummyPassword -WorkRoot $script:TempRoot -Label 'cleanup delete smoke')
+            [void](Invoke-VvaultCommand -Exe $script:VaultExe -Arguments @('delete', 'smoke', '--yes', '--password-stdin', '--json') -StdInLine $DummyPassword -WorkRoot $script:TempRoot -Label 'cleanup delete smoke')
         } catch {
             Write-Log "cleanup: delete smoke failed: $_"
         }
@@ -172,7 +172,7 @@ function Invoke-VaultCleanup {
 }
 
 function Add-PipeProbeType {
-    if ('RsvaultPipeProbe' -as [type]) { return }
+    if ('VvaultPipeProbe' -as [type]) { return }
     Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
@@ -180,7 +180,7 @@ using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text;
-public static class RsvaultPipeProbe {
+public static class VvaultPipeProbe {
   [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
   static extern bool LogonUser(string user, string domain, string password, int logonType, int logonProvider, out IntPtr token);
   [DllImport("advapi32.dll", SetLastError = true)]
@@ -246,7 +246,7 @@ public static class RsvaultPipeProbe {
 function Invoke-SecondAccountProbe {
     param([string]$User, [string]$Domain, [string]$Password)
     Add-PipeProbeType
-    $raw = [RsvaultPipeProbe]::Probe($User, $Domain, $Password, 'rsvault')
+    $raw = [VvaultPipeProbe]::Probe($User, $Domain, $Password, 'vvault')
     if ($raw.StartsWith('CONNECTED:', [System.StringComparison]::Ordinal)) {
         $reply = $raw.Substring('CONNECTED:'.Length).Trim()
         try {
@@ -295,7 +295,7 @@ function Invoke-OwnerPipeFallback {
     param([ValidateSet('Denied', 'Allowed')][string]$Expectation)
     Write-Log 'LogonUser unavailable; asking owner to run the pipe probe interactively as the second account'
     Write-Host 'Sign in as the second account in another session and run this probe in normal PowerShell:'
-    Write-Host '  $pipe = New-Object IO.Pipes.NamedPipeClientStream(''.'', ''rsvault'', [IO.Pipes.PipeDirection]::InOut)'
+    Write-Host '  $pipe = New-Object IO.Pipes.NamedPipeClientStream(''.'', ''vvault'', [IO.Pipes.PipeDirection]::InOut)'
     Write-Host '  $pipe.Connect(3000)'
     Write-Host '  $w = New-Object IO.StreamWriter($pipe); $w.AutoFlush = $true'
     Write-Host '  $w.WriteLine(''{"op":"status"}'')'
@@ -337,21 +337,21 @@ try {
     if (-not (Test-Path -LiteralPath $Msi -PathType Leaf)) {
         throw "MSI not found at $Msi; run scripts/build-msi.ps1 or pass -Msi"
     }
-    $existingSvc = Get-CimInstance Win32_Service -Filter "Name='rsvault'" -ErrorAction SilentlyContinue
+    if (Get-Service -Name 'rsvault' -ErrorAction SilentlyContinue) {
+        throw 'rsvault 0.3.1 is installed and this test would remove it; uninstall it first, then re-run'
+    }
+    $existingSvc = Get-CimInstance Win32_Service -Filter "Name='vvault'" -ErrorAction SilentlyContinue
     $resumeInstalled = $false
     if ($existingSvc) {
         $existingBin = "$($existingSvc.PathName)"
-        if ($existingBin -match '--app-dir') {
-            throw "legacy pre-MSI rsvault service is installed ($existingBin). Remove it from normal PowerShell first (accept UAC): & `"C:\Program Files\rsvault\rsvault.exe`" uninstall"
-        }
         if (($existingBin -match 'service\s+--group-sid\s+S-1-') -and (Test-Path -LiteralPath $ExePath) -and (Test-Path -LiteralPath $MarkerPath)) {
             $resumeInstalled = $true
-            Write-Log 'preflight: rsvault MSI service already installed; resuming checks after re-logon (no reinstall)'
+            Write-Log 'preflight: vvault MSI service already installed; resuming checks after re-logon (no reinstall)'
         } else {
-            throw "an rsvault service is already installed ($existingBin); uninstall the existing rsvault MSI/service first, then re-run"
+            throw "a vvault service is already installed ($existingBin); uninstall the existing vvault MSI/service first, then re-run"
         }
     } else {
-        Write-Log 'preflight: MSI present, no existing rsvault service'
+        Write-Log 'preflight: MSI present, no existing vvault service'
     }
 
     $msiExe = Join-Path $env:SystemRoot 'System32\msiexec.exe'
@@ -365,23 +365,23 @@ try {
         Add-Result 'MSI install: exit 0'
     }
 
-    $svc = Get-CimInstance Win32_Service -Filter "Name='rsvault'" -ErrorAction SilentlyContinue
-    if (-not $svc) { throw 'service rsvault is not installed after MSI install' }
-    if ($svc.State -ne 'Running') { throw "service rsvault state is $($svc.State), expected Running" }
-    if ($svc.StartMode -ne 'Auto') { throw "service rsvault StartMode is $($svc.StartMode), expected Auto" }
+    $svc = Get-CimInstance Win32_Service -Filter "Name='vvault'" -ErrorAction SilentlyContinue
+    if (-not $svc) { throw 'service vvault is not installed after MSI install' }
+    if ($svc.State -ne 'Running') { throw "service vvault state is $($svc.State), expected Running" }
+    if ($svc.StartMode -ne 'Auto') { throw "service vvault StartMode is $($svc.StartMode), expected Auto" }
     if ($svc.StartName -notmatch '^(LocalSystem|NT AUTHORITY\\(LocalSystem|SYSTEM))$') {
-        throw "service rsvault account is $($svc.StartName), expected LocalSystem"
+        throw "service vvault account is $($svc.StartName), expected LocalSystem"
     }
     $svcBin = "$($svc.PathName)"
-    if ($svcBin -match '--app-dir') { throw "service rsvault binPath still has legacy arguments: $svcBin" }
+    if ($svcBin -match '--app-dir') { throw "service vvault binPath still has legacy arguments: $svcBin" }
     $svcSidMatch = [regex]::Match($svcBin, 'service\s+--group-sid\s+(S-1-[0-9-]+)')
-    if (-not $svcSidMatch.Success) { throw "service rsvault binPath lacks service --group-sid: $svcBin" }
+    if (-not $svcSidMatch.Success) { throw "service vvault binPath lacks service --group-sid: $svcBin" }
     $svcGroupSid = $svcSidMatch.Groups[1].Value
-    Add-Result "service rsvault: $($svc.State), StartMode $($svc.StartMode), account $($svc.StartName), binPath has service --group-sid $svcGroupSid"
+    Add-Result "service vvault: $($svc.State), StartMode $($svc.StartMode), account $($svc.StartName), binPath has service --group-sid $svcGroupSid"
 
     if (-not (Test-Path -LiteralPath $ExePath -PathType Leaf)) { throw "missing $ExePath" }
     if (-not (Test-Path -LiteralPath $MarkerPath -PathType Leaf)) { throw "missing $MarkerPath" }
-    Add-Result "files: rsvault.exe and allowed-user present in $InstallDir"
+    Add-Result "files: vvault.exe and allowed-user present in $InstallDir"
 
     $group = Get-LocalGroup -Name $GroupName -ErrorAction SilentlyContinue
     if (-not $group) { throw "local group $GroupName does not exist" }
@@ -391,7 +391,7 @@ try {
     if (-not (Test-LocalGroupMemberSid -Name $GroupName -Sid $currentSid)) {
         throw "installing user $($identity.Name) is not in $GroupName"
     }
-    Add-Result "group rsvault Users: exists (SID $groupSid), contains installing user"
+    Add-Result "group vvault Users: exists (SID $groupSid), contains installing user"
 
     $tokenGroupSids = @()
     try {
@@ -401,7 +401,7 @@ try {
     }
     if ($tokenGroupSids -notcontains $groupSid) {
         $phasePending = $true
-        Write-Log 'phase 1 complete: this logon token does not include rsvault Users yet (Windows adds group membership at next sign-in)'
+        Write-Log 'phase 1 complete: this logon token does not include vvault Users yet (Windows adds group membership at next sign-in)'
         Write-Log 'RERUN AFTER SIGN-IN: sign out of Windows and sign back in, then run the same command again; it resumes with marker ACL, vault smoke, second-account gate and uninstall'
         return
     }
@@ -418,22 +418,22 @@ try {
     if ($rightsText -notmatch 'Read' -or $rightsText -match 'Write|Modify|FullControl') {
         throw "marker ACL grants $GroupName '$rightsText', expected read only"
     }
-    Add-Result "marker allowed-user ACL: rsvault Users (SID $groupSid) granted $rightsText"
+    Add-Result "marker allowed-user ACL: vvault Users (SID $groupSid) granted $rightsText"
 
-    $script:TempRoot = Join-Path $env:TEMP ('rsvault-msi-test-' + [Guid]::NewGuid().ToString('N'))
+    $script:TempRoot = Join-Path $env:TEMP ('vvault-msi-test-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $script:TempRoot | Out-Null
     $vaultFile = Join-Path $script:TempRoot 'smoke.rsv'
     $mountPath = Join-Path $script:TempRoot 'smoke'
     $script:VaultExe = $ExePath
-    $create = Invoke-RsvaultCommand -Exe $ExePath -Arguments @('create', 'smoke', '--size', '8M', '--quick', '--path', $vaultFile, '--mount', $mountPath, '--password-stdin', '--json') -StdInLine $DummyPassword -WorkRoot $script:TempRoot -Label 'create smoke'
+    $create = Invoke-VvaultCommand -Exe $ExePath -Arguments @('create', 'smoke', '--size', '8M', '--quick', '--path', $vaultFile, '--mount', $mountPath, '--password-stdin', '--json') -StdInLine $DummyPassword -WorkRoot $script:TempRoot -Label 'create smoke'
     if ($create.command -ne 'create' -or $create.name -ne 'smoke') { throw 'create smoke returned unexpected JSON' }
     if (-not (Test-Path -LiteralPath $vaultFile -PathType Leaf)) { throw "vault file was not created at $vaultFile" }
     $script:VaultCreated = $true
     Add-Result 'dummy vault create: smoke ok, 8 MiB quick'
 
-    $on = Invoke-RsvaultCommand -Exe $ExePath -Arguments @('on', 'smoke', '--password-stdin', '--json') -StdInLine $DummyPassword -WorkRoot $script:TempRoot -Label 'on smoke'
+    $on = Invoke-VvaultCommand -Exe $ExePath -Arguments @('on', 'smoke', '--password-stdin', '--json') -StdInLine $DummyPassword -WorkRoot $script:TempRoot -Label 'on smoke'
     if ($on.command -ne 'on' -or $on.name -ne 'smoke') { throw 'on smoke returned unexpected JSON' }
-    $statusOn = Invoke-RsvaultCommand -Exe $ExePath -Arguments @('status', '--json') -StdInLine $null -WorkRoot $script:TempRoot -Label 'status smoke on'
+    $statusOn = Invoke-VvaultCommand -Exe $ExePath -Arguments @('status', '--json') -StdInLine $null -WorkRoot $script:TempRoot -Label 'status smoke on'
     $stateOn = Get-VaultStateFromStatus -StatusJson $statusOn -Name 'smoke'
     if ($stateOn -ne 'on') { throw "status shows smoke state '$stateOn', expected on" }
     Add-Result 'dummy vault on: smoke on in status'
@@ -442,27 +442,27 @@ try {
         throw "mount folder $mountPath did not appear while on"
     }
     $markerFile = Join-Path $mountPath 'msi-test-marker.txt'
-    $markerText = 'rsvault msi install test marker'
+    $markerText = 'vvault msi install test marker'
     Set-Content -LiteralPath $markerFile -Value $markerText -Encoding ASCII
     $readBack = (Get-Content -LiteralPath $markerFile -Raw).Trim()
     if ($readBack -ne $markerText) { throw 'marker file in mount folder did not read back while on' }
     Add-Result 'dummy vault mount: folder and marker file visible while on'
 
-    $off = Invoke-RsvaultCommand -Exe $ExePath -Arguments @('off', 'smoke', '--json') -StdInLine $null -WorkRoot $script:TempRoot -Label 'off smoke'
+    $off = Invoke-VvaultCommand -Exe $ExePath -Arguments @('off', 'smoke', '--json') -StdInLine $null -WorkRoot $script:TempRoot -Label 'off smoke'
     if ($off.command -ne 'off' -or $off.name -ne 'smoke') { throw 'off smoke returned unexpected JSON' }
-    $statusOff = Invoke-RsvaultCommand -Exe $ExePath -Arguments @('status', '--json') -StdInLine $null -WorkRoot $script:TempRoot -Label 'status smoke off'
+    $statusOff = Invoke-VvaultCommand -Exe $ExePath -Arguments @('status', '--json') -StdInLine $null -WorkRoot $script:TempRoot -Label 'status smoke off'
     $stateOff = Get-VaultStateFromStatus -StatusJson $statusOff -Name 'smoke'
     if ($stateOff -ne 'off') { throw "status shows smoke state '$stateOff', expected off" }
     Add-Result 'dummy vault off: smoke off in status'
 
-    $delete = Invoke-RsvaultCommand -Exe $ExePath -Arguments @('delete', 'smoke', '--yes', '--password-stdin', '--json') -StdInLine $DummyPassword -WorkRoot $script:TempRoot -Label 'delete smoke'
+    $delete = Invoke-VvaultCommand -Exe $ExePath -Arguments @('delete', 'smoke', '--yes', '--password-stdin', '--json') -StdInLine $DummyPassword -WorkRoot $script:TempRoot -Label 'delete smoke'
     if ($delete.command -ne 'delete' -or $delete.name -ne 'smoke') { throw 'delete smoke returned unexpected JSON' }
     if (Test-Path -LiteralPath $vaultFile) { throw 'vault file still exists after delete' }
     $script:VaultCreated = $false
     Add-Result 'dummy vault delete: smoke ok'
 
     Write-Log 'prompting for the second local account (password is not stored or logged)'
-    $cred = Get-Credential -Message 'Second local account for the rsvault Users pipe check (dummy password; not stored or logged).'
+    $cred = Get-Credential -Message 'Second local account for the vvault Users pipe check (dummy password; not stored or logged).'
     if ($null -eq $cred) { throw 'second-account credentials are required' }
     $secondLogin = $cred.UserName
     $secondDomain = '.'
@@ -480,12 +480,12 @@ try {
     $memberLiteral = ConvertTo-PSStringLiteral $secondMember
 
     if (Test-LocalGroupMemberSid -Name $GroupName -Sid $secondSid) {
-        Write-Log 'second account is already in rsvault Users; removing it (UAC prompt) before the refusal check'
+        Write-Log 'second account is already in vvault Users; removing it (UAC prompt) before the refusal check'
         $removeScript = "`$ErrorActionPreference = 'Stop'; Remove-LocalGroupMember -Name $groupLiteral -Member $memberLiteral -Confirm:`$false"
         $removeExit = Invoke-ElevatedPowerShell $removeScript
         if ($removeExit -ne 0) { throw "elevated Remove-LocalGroupMember failed with exit $removeExit" }
-        if (Test-LocalGroupMemberSid -Name $GroupName -Sid $secondSid) { throw 'second account is still in rsvault Users after removal' }
-        Add-Result 'second account was already in rsvault Users; removed before the refusal check'
+        if (Test-LocalGroupMemberSid -Name $GroupName -Sid $secondSid) { throw 'second account is still in vvault Users after removal' }
+        Add-Result 'second account was already in vvault Users; removed before the refusal check'
     }
 
     $before = Invoke-SecondAccountProbe -User $secondLogin -Domain $secondDomain -Password $secondPassword
@@ -502,14 +502,14 @@ try {
         throw "second-account probe before group add expected denied or refused, got $($before.Kind): $($before.Detail)"
     }
 
-    Write-Log 'adding second account to rsvault Users (UAC prompt)'
+    Write-Log 'adding second account to vvault Users (UAC prompt)'
     $addScript = "`$ErrorActionPreference = 'Stop'; Add-LocalGroupMember -Name $groupLiteral -Member $memberLiteral -Confirm:`$false"
     $addExit = Invoke-ElevatedPowerShell $addScript
     if ($addExit -ne 0) { throw "elevated Add-LocalGroupMember failed with exit $addExit" }
     if (-not (Test-LocalGroupMemberSid -Name $GroupName -Sid $secondSid)) {
-        throw 'second account is not in rsvault Users after add'
+        throw 'second account is not in vvault Users after add'
     }
-    Add-Result 'second account added to rsvault Users'
+    Add-Result 'second account added to vvault Users'
 
     $after = Invoke-SecondAccountProbe -User $secondLogin -Domain $secondDomain -Password $secondPassword
     if ($after.Kind -eq 'LOGON_FAILED') {
@@ -534,18 +534,18 @@ try {
     $installedByThisRun = $false
     Add-Result 'MSI uninstall: exit 0'
 
-    if (-not (Wait-Until -Condition { -not (Get-Service -Name 'rsvault' -ErrorAction SilentlyContinue) } -Seconds 15)) {
-        throw 'service rsvault still exists after uninstall'
+    if (-not (Wait-Until -Condition { -not (Get-Service -Name 'vvault' -ErrorAction SilentlyContinue) } -Seconds 15)) {
+        throw 'service vvault still exists after uninstall'
     }
-    Add-Result 'service rsvault gone after uninstall'
+    Add-Result 'service vvault gone after uninstall'
     if (-not (Wait-Until -Condition { -not (Test-Path -LiteralPath $InstallDir) } -Seconds 15)) {
         throw "folder $InstallDir still exists after uninstall"
     }
-    Add-Result 'folder Program Files\rsvault gone after uninstall'
+    Add-Result 'folder Program Files\vvault gone after uninstall'
     if (-not (Wait-Until -Condition { -not (Get-LocalGroup -Name $GroupName -ErrorAction SilentlyContinue) } -Seconds 15)) {
         throw "group $GroupName still exists after uninstall"
     }
-    Add-Result 'group rsvault Users gone after uninstall'
+    Add-Result 'group vvault Users gone after uninstall'
     $completed = $true
 } catch {
     Write-Log "FAILED: $_"

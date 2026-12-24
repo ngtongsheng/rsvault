@@ -1,7 +1,7 @@
 # Install-time tasks the MSI runs as SYSTEM (deferred custom actions):
-# install: create the rsvault Users group if absent, add the installing user, restrict allowed-user to both and grant
+# install: create the vvault Users group if absent, add the installing user, restrict allowed-user to both and grant
 # both in the service command line, and make the folder for the service's own files. Without -UserSid (a repair, or an install run as SYSTEM) only the group is granted.
-# uninstall: make sure the service and its folder are gone and remove the rsvault Users group.
+# uninstall: make sure the service and its folder are gone and remove the vvault Users group.
 # The CA's PowerShell is 32-bit (SystemFolder is SysWOW64 in the x64 package), so use .NET SID classes and
 # net.exe instead of the 64-bit-only LocalAccounts cmdlets.
 param(
@@ -14,9 +14,9 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-$GroupName = 'rsvault Users'
+$GroupName = 'vvault Users'
 $MarkerName = 'allowed-user'
-$ServiceName = 'rsvault'
+$ServiceName = 'vvault'
 $PrivateFolder = Join-Path $PSScriptRoot 'service'
 $SidPattern = '^S-1-\d{1,10}(?:-\d{1,10}){1,15}$'
 $NetExe = Join-Path $env:SystemRoot 'System32\net.exe'
@@ -69,7 +69,7 @@ function Get-LocalGroupNames {
     return @($output | ForEach-Object { "$_" })
 }
 
-function Install-Rsvault {
+function Install-Vvault {
     if ($UserSid) {
         Assert-Sid -Value $UserSid -Name 'installing user SID'
     }
@@ -152,7 +152,7 @@ function Remove-PublicLog {
 # Through the service manager, which starts the service from its cached configuration, not from the registry.
 function Set-ServiceCommandLine {
     param([string]$GroupSid)
-    $commandLine = "`"$(Join-Path $PSScriptRoot 'rsvault.exe')`" service --group-sid $GroupSid"
+    $commandLine = "`"$(Join-Path $PSScriptRoot 'vvault.exe')`" service --group-sid $GroupSid"
     if ($UserSid) {
         $commandLine += " --user-sid $UserSid"
     }
@@ -166,7 +166,7 @@ function Set-ServiceCommandLine {
     }
 }
 
-function Uninstall-Rsvault {
+function Uninstall-Vvault {
     $service = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
     if ($service) {
         Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue
@@ -186,6 +186,6 @@ function Uninstall-Rsvault {
 }
 
 switch ($Mode) {
-    'install' { Install-Rsvault }
-    'uninstall' { Uninstall-Rsvault }
+    'install' { Install-Vvault }
+    'uninstall' { Uninstall-Vvault }
 }

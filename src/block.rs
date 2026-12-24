@@ -88,7 +88,7 @@ mod tests {
     use super::*;
 
     fn temp_file(name: &str, len: u64) -> std::path::PathBuf {
-        let path = std::env::temp_dir().join(format!("rsvault-test-{}-{name}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("vvault-test-{}-{name}", std::process::id()));
         File::create(&path).unwrap().set_len(len).unwrap();
         path
     }

@@ -1,8 +1,8 @@
 //! Headline, status line, the grid of vault boxes and the dropdown of one of them.
 
 use eframe::egui::{Context, Id, Rect, ScrollArea, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
-use rsvault::ui::theme::Tone;
-use rsvault::ui::{Button, Menu, MenuEvent, PageTitle, sizes};
+use vvault::ui::theme::Tone;
+use vvault::ui::{Button, Menu, MenuEvent, PageTitle, sizes};
 
 use crate::state::{ViewState, is_on};
 use crate::vault_box;

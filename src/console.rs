@@ -3,7 +3,7 @@
 use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 
-use rsvault::ops;
+use vvault::ops;
 use zeroize::Zeroizing;
 
 /// Whether prompts are allowed: stdin is a terminal and `--json` is not set.
@@ -43,9 +43,9 @@ pub fn prompt_name() -> io::Result<String> {
 pub fn prompt_size() -> io::Result<u64> {
     let answer: String = cliclack::input("Size (e.g. 64M, 1G)")
         .default_input("1G")
-        .validate(|input: &String| rsvault::ops::parse_size(input).map(|_| ()))
+        .validate(|input: &String| vvault::ops::parse_size(input).map(|_| ()))
         .interact()?;
-    rsvault::ops::parse_size(&answer)
+    vvault::ops::parse_size(&answer)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
 }
 

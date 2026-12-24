@@ -4,13 +4,13 @@ use std::io;
 use std::net::TcpStream;
 use std::thread;
 
-use rsvault::block::{BLOCK_SIZE, BlockDevice};
-use rsvault::iscsi::chap::{self, Chap};
-use rsvault::iscsi::pdu::{FLAG_FINAL, Pdu, opcode};
-use rsvault::iscsi::{bind_loopback, serve, text};
+use vvault::block::{BLOCK_SIZE, BlockDevice};
+use vvault::iscsi::chap::{self, Chap};
+use vvault::iscsi::pdu::{FLAG_FINAL, Pdu, opcode};
+use vvault::iscsi::{bind_loopback, serve, text};
 use zeroize::Zeroizing;
 
-const IQN: &str = "iqn.2026-12.local.rsvault:test";
+const IQN: &str = "iqn.2026-12.local.vvault:test";
 const SECRET: &str = "loopback-secret1";
 /// Status-Class 2, Status-Detail 1: authentication failure.
 const AUTHENTICATION_FAILED: (u8, u8) = (0x02, 0x01);

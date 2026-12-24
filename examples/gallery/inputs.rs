@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use eframe::egui::{Id, Ui};
-use rsvault::ui::{
+use vvault::ui::{
     Button, Caption, ErrorText, NumberField, Password, PasswordField, PathField, TextField,
     forget_input, sizes,
 };

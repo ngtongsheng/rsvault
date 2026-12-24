@@ -2,8 +2,8 @@
 
 use eframe::egui::accesskit::Role;
 use eframe::egui::{Align2, Id, Rect, StrokeKind, Ui, pos2, vec2};
-use rsvault::ui::theme::{self, Tone};
-use rsvault::ui::{
+use vvault::ui::theme::{self, Tone};
+use vvault::ui::{
     Button, Caption, Icon, IconButton, Menu, MenuEvent, click_area, focus_ring, sizes,
 };
 

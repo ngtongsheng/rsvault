@@ -16,7 +16,7 @@ use header::{AAD_LEN, Adapter, BACKUP_LEN, DATA_OFFSET, GuestFs, HEADER_LEN, Hea
 
 const HEADER_BLOCKS: u64 = DATA_OFFSET / BLOCK_SIZE as u64;
 const BACKUP_BLOCKS: u64 = BACKUP_LEN / BLOCK_SIZE as u64;
-/// The adapter this build mounts with; rsvault is Windows-only today.
+/// The adapter this build mounts with; vvault is Windows-only today.
 const NATIVE_ADAPTER: Adapter = Adapter::WindowsIscsi;
 
 #[derive(Debug)]
@@ -39,7 +39,7 @@ impl fmt::Display for VaultError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(e) => write!(f, "vault I/O failed: {e}"),
-            Self::NotAVault => f.write_str("not an rsvault file"),
+            Self::NotAVault => f.write_str("not a vvault file"),
             Self::UnsupportedVersion(v) => {
                 write!(
                     f,
@@ -49,7 +49,7 @@ impl fmt::Display for VaultError {
             Self::UnsupportedFactor(code) => {
                 write!(
                     f,
-                    "vault needs unlock factor {code}, which this rsvault does not support"
+                    "vault needs unlock factor {code}, which this vvault does not support"
                 )
             }
             Self::WrongOs(adapter) => {

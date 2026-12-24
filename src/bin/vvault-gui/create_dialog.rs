@@ -1,7 +1,7 @@
 //! The "New vault" dialog, one step at a time.
 
 use eframe::egui::{Context, Response, Ui};
-use rsvault::ui::{Alert, Dialog, PasswordField, StepBar, TextField, sizes};
+use vvault::ui::{Alert, Dialog, PasswordField, StepBar, TextField, sizes};
 
 use crate::create_form::{CreateForm, STEPS, Step};
 use crate::dialog::{self, Choice};

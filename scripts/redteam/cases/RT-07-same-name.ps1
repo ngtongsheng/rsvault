@@ -49,12 +49,12 @@ try {
         if ($out -match 'already on') { return "VULNERABLE: one member's vault blocks, and reveals, another's of the same name: $out" }
         if ($out -notmatch '"ok":true') { return "ERROR: on failed for the $($person.Text) member: $out" }
         $person.On = $true
-        $file = "$($person.Root)\home\rsvault\$name\mine.txt"
+        $file = "$($person.Root)\home\vvault\$name\mine.txt"
         $out = As-Person $person "[IO.File]::WriteAllText('$file', '$($person.Text)'); 'WROTE'"
         if ($out -ne 'WROTE') { return "ERROR: the $($person.Text) member cannot write to their vault: $out" }
     }
     foreach ($person in $people) {
-        $out = As-Person $person "[IO.File]::ReadAllText('$($person.Root)\home\rsvault\$name\mine.txt')"
+        $out = As-Person $person "[IO.File]::ReadAllText('$($person.Root)\home\vvault\$name\mine.txt')"
         if ($out -ne $person.Text) { return "ERROR: the $($person.Text) member read '$out' from their vault" }
     }
 

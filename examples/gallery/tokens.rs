@@ -1,7 +1,7 @@
 //! Colours, text styles and measures.
 
 use eframe::egui::{Color32, Rect, StrokeKind, Ui, pos2, vec2};
-use rsvault::ui::{Caption, sizes, theme};
+use vvault::ui::{Caption, sizes, theme};
 
 use crate::side_by_side;
 

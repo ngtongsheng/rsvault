@@ -521,7 +521,7 @@ pub(super) mod tests {
     use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
     use std::thread;
 
-    pub const IQN: &str = "iqn.2026-12.local.rsvault:test";
+    pub const IQN: &str = "iqn.2026-12.local.vvault:test";
     const ITT: u32 = 7;
 
     pub struct OneBlock;

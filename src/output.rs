@@ -6,9 +6,9 @@
 use std::io;
 use std::process::ExitCode;
 
-use rsvault::Error;
-use rsvault::ops::{CreateResult, DeleteResult, OffResult, OnResult};
 use serde::Serialize;
+use vvault::Error;
+use vvault::ops::{CreateResult, DeleteResult, OffResult, OnResult};
 
 #[derive(Serialize)]
 struct Success<'a, T: Serialize> {
@@ -156,7 +156,7 @@ pub fn report_error(error: &Error, json: bool) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsvault::ErrorKind;
+    use vvault::ErrorKind;
 
     #[test]
     fn each_kind_maps_to_its_code_and_exit_code() {

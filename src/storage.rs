@@ -608,7 +608,7 @@ mod tests {
     fn k_pid_reads_the_process_id_of_a_running_service() {
         let pid = service_process_id("EventLog").unwrap().unwrap();
         assert_ne!(pid, 0);
-        assert_eq!(service_process_id("rsvault-test-none").unwrap(), None);
+        assert_eq!(service_process_id("vvault-test-none").unwrap(), None);
     }
 
     /// Read-only: an unknown IQN has no session.
@@ -616,7 +616,7 @@ mod tests {
     fn no_session_for_an_unknown_target() {
         let storage = Storage::connect().unwrap();
         let session = storage
-            .session("iqn.2026-12.invalid:rsvault-test-none")
+            .session("iqn.2026-12.invalid:vvault-test-none")
             .unwrap();
         assert!(session.is_none());
     }

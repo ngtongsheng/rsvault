@@ -1,7 +1,7 @@
 //! "Size": a whole number and the switch for its unit, side by side.
 
 use eframe::egui::{Direction, Layout, Rect, Ui, UiBuilder, pos2};
-use rsvault::ui::{NumberField, Segmented, sizes};
+use vvault::ui::{NumberField, Segmented, sizes};
 
 use crate::create_form::{CreateForm, SizeUnit};
 use crate::dialog;

@@ -4,17 +4,17 @@
 $ErrorActionPreference = 'Stop'
 
 $repo = Split-Path -Parent $PSScriptRoot
-$exe = Join-Path $env:ProgramFiles 'rsvault\rsvault.exe'
+$exe = Join-Path $env:ProgramFiles 'vvault\vvault.exe'
 $names = 'two-a', 'two-b'
 $vaultSize = '32M'
 $probeMiB = 8
 $chunk = 1MB
-$work = Join-Path $env:TEMP 'rsvault-two'
-$mounts = @{ 'two-a' = Join-Path $env:TEMP 'rsvault-two-a-mnt'; 'two-b' = Join-Path $env:TEMP 'rsvault-two-b-mnt' }
+$work = Join-Path $env:TEMP 'vvault-two'
+$mounts = @{ 'two-a' = Join-Path $env:TEMP 'vvault-two-a-mnt'; 'two-b' = Join-Path $env:TEMP 'vvault-two-b-mnt' }
 $source = @{ 'two-a' = Join-Path $work 'source-a.bin'; 'two-b' = Join-Path $work 'source-b.bin' }
-$registry = Join-Path $env:APPDATA 'rsvault\vaults.toml'
+$registry = Join-Path $env:APPDATA 'vvault\vaults.toml'
 $registryBackup = Join-Path $work 'vaults.toml.before'
-$logPath = Join-Path $env:TEMP 'rsvault-two-vaults-owner.log'
+$logPath = Join-Path $env:TEMP 'vvault-two-vaults-owner.log'
 $results = New-Object System.Collections.Generic.List[string]
 $mayBeOn = New-Object System.Collections.Generic.HashSet[string]
 
@@ -26,19 +26,19 @@ function Add-Result([string]$Line) {
 }
 
 # Echoes each line as it arrives and also returns the lines, so callers can check the reply.
-function Invoke-Rsvault {
+function Invoke-Vvault {
   $ErrorActionPreference = 'Continue'
-  Step "rsvault $args"
+  Step "vvault $args"
   'dummy' | & $exe @args 2>&1 | ForEach-Object { $line = "$_"; Write-Host $line; $line }
-  if ($LASTEXITCODE -ne 0) { throw "rsvault $args failed with exit $LASTEXITCODE" }
+  if ($LASTEXITCODE -ne 0) { throw "vvault $args failed with exit $LASTEXITCODE" }
 }
 
-# The MSI owns the service. Only members of "rsvault Users" with a fresh sign-in can reach it.
+# The MSI owns the service. Only members of "vvault Users" with a fresh sign-in can reach it.
 function Assert-InstalledService {
-  $service = Get-Service rsvault -ErrorAction SilentlyContinue
+  $service = Get-Service vvault -ErrorAction SilentlyContinue
   if (-not $service -or $service.Status -ne 'Running' -or -not (Test-Path -LiteralPath $exe)) {
-    throw ('the rsvault service must be running and ' + $exe + ' must exist: install the MSI (see docs/msi-install-owner.md), ' +
-      'then sign out and in again so your account is in the "rsvault Users" group')
+    throw ('the vvault service must be running and ' + $exe + ' must exist: install the MSI (see docs/msi-install-owner.md), ' +
+      'then sign out and in again so your account is in the "vvault Users" group')
   }
 }
 
@@ -73,7 +73,7 @@ function Assert-VaultHash([string]$Label, [string]$Name) {
 
 # Get-IscsiTargetPortal needs admin; run the read-only check in an elevated helper and bring the ports back.
 function Get-LoopbackPortalPorts {
-  $out = Join-Path $env:TEMP 'rsvault-portal-check.txt'
+  $out = Join-Path $env:TEMP 'vvault-portal-check.txt'
   Remove-Item -LiteralPath $out -ErrorAction SilentlyContinue
   $inner = "`$ErrorActionPreference = 'Stop'; " +
     "`$p = @(Get-IscsiTargetPortal | Where-Object { `$_.TargetPortalAddress -eq '127.0.0.1' } | " +
@@ -94,11 +94,11 @@ function Get-LoopbackPortalPorts {
 
 function Start-Vault([string]$Name) {
   [void]$mayBeOn.Add($Name)
-  [void](Invoke-Rsvault on $Name --password-stdin)
+  [void](Invoke-Vvault on $Name --password-stdin)
 }
 
 function Stop-Vault([string]$Name) {
-  $reply = Invoke-Rsvault off $Name
+  $reply = Invoke-Vvault off $Name
   [void]$mayBeOn.Remove($Name)
   return $reply
 }
@@ -110,7 +110,7 @@ try {
   if ($admin) { throw 'this shell is elevated; open a normal PowerShell window' }
   Assert-InstalledService
   # The service listens only while a vault is on.
-  if (Get-NetTCPConnection -State Listen -OwningProcess (Get-CimInstance Win32_Service -Filter "Name='rsvault'").ProcessId -ErrorAction SilentlyContinue) {
+  if (Get-NetTCPConnection -State Listen -OwningProcess (Get-CimInstance Win32_Service -Filter "Name='vvault'").ProcessId -ErrorAction SilentlyContinue) {
     throw 'a vault is on; turn it off, then run again'
   }
   foreach ($path in @($work) + @($mounts.Values)) {
@@ -124,7 +124,7 @@ try {
   if ($hadRegistry) { Copy-Item -LiteralPath $registry -Destination $registryBackup }
   try {
     foreach ($name in $names) {
-      [void](Invoke-Rsvault create $name --size $vaultSize --quick --path (Join-Path $work "$name.rsv") --mount $mounts[$name] --password-stdin)
+      [void](Invoke-Vvault create $name --size $vaultSize --quick --path (Join-Path $work "$name.rsv") --mount $mounts[$name] --password-stdin)
       New-RandomFile $source[$name] $probeMiB
     }
 
@@ -135,7 +135,7 @@ try {
     foreach ($name in $names) { Copy-ToVault $source[$name] (Join-Path $mounts[$name] 'probe.bin') }
     foreach ($name in $names) { Assert-VaultHash 'both on' $name }
 
-    $status = Invoke-Rsvault status
+    $status = Invoke-Vvault status
     $onCount = @($status | Where-Object { $_ -match '^\s+state\s+on$' }).Count
     if ($onCount -ne 2) { throw "status shows $onCount vaults on, expected 2" }
     Add-Result 'RESULT status: both vaults on'

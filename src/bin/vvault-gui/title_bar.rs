@@ -1,8 +1,8 @@
 //! The window has no OS frame: this bar moves, minimizes and closes it.
 
 use eframe::egui::{Ui, ViewportCommand};
-use rsvault::ui::theme::Tone;
-use rsvault::ui::{Icon, IconButton, TitleBar, TitleBarEvent};
+use vvault::ui::theme::Tone;
+use vvault::ui::{Icon, IconButton, TitleBar, TitleBarEvent};
 
 #[derive(Clone, Copy)]
 enum Item {

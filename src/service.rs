@@ -1,6 +1,6 @@
-//! The `rsvault` Windows service (LocalSystem). It owns the iSCSI target, the initiator connection and the
-//! mount, and serves `on`/`off`/`status` over the named pipe for members of the local group `rsvault Users`
-//! and for the user who installed rsvault, whose sign-in token does not show the new membership yet.
+//! The `vvault` Windows service (LocalSystem). It owns the iSCSI target, the initiator connection and the
+//! mount, and serves `on`/`off`/`status` over the named pipe for members of the local group `vvault Users`
+//! and for the user who installed vvault, whose sign-in token does not show the new membership yet.
 //!
 //! Client check, on top of the pipe's DACL: the service impersonates the client and opens the install
 //! folder's marker file, which only they may read. A vault that is on belongs to the account that turned it on, and
@@ -36,8 +36,8 @@ use crate::{Error, ErrorKind};
 
 type Listener = PipeListener<pipe_mode::Bytes, pipe_mode::Bytes>;
 
-pub const SERVICE: &str = "rsvault";
-/// Readable by the `rsvault Users` group and the installing user; the service opens it while impersonating a pipe client.
+pub const SERVICE: &str = "vvault";
+/// Readable by the `vvault Users` group and the installing user; the service opens it while impersonating a pipe client.
 pub const MARKER: &str = "allowed-user";
 /// The installer's folder for the service's own files, which only SYSTEM and Administrators can open.
 const PRIVATE_FOLDER: &str = "service";
@@ -67,7 +67,7 @@ fn other(message: impl ToString) -> io::Error {
     io::Error::other(message.to_string())
 }
 
-/// Entry point the SCM starts: `rsvault service --group-sid <sid> [--user-sid <sid>]`.
+/// Entry point the SCM starts: `vvault service --group-sid <sid> [--user-sid <sid>]`.
 pub fn run(group_sid: &str, user_sid: Option<&str>) -> io::Result<()> {
     let exe = std::env::current_exe()?;
     let dir = exe
@@ -180,7 +180,7 @@ impl Host {
         if !self.is_allowed_user(client)? {
             return Err(Error::new(
                 ErrorKind::Other,
-                "only members of rsvault Users and the user who installed rsvault may use it",
+                "only members of vvault Users and the user who installed vvault may use it",
             ));
         }
         request.validate().map_err(Error::other)?;
@@ -447,7 +447,7 @@ mod tests {
     #[test]
     fn rt_07_one_file_is_opened_once() {
         let path =
-            std::env::temp_dir().join(format!("rsvault-test-{}-opened-once", std::process::id()));
+            std::env::temp_dir().join(format!("vvault-test-{}-opened-once", std::process::id()));
         std::fs::write(&path, b"x").unwrap();
         let first = open_vault_file(&path).unwrap();
         const ERROR_SHARING_VIOLATION: i32 = 32;
