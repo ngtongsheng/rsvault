@@ -107,7 +107,12 @@ impl ViewState {
             List::Loaded(vaults) => vaults,
         };
         if vaults.is_empty() {
-            return "NO VAULTS".to_owned();
+            // The first vault has its box before it is in the list.
+            return match self.creating {
+                Some(_) => "ALL LOCKED",
+                None => "NO VAULTS",
+            }
+            .to_owned();
         }
         if self.unknown_reason().is_some() {
             return "STATE UNKNOWN".to_owned();

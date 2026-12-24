@@ -104,6 +104,14 @@ fn headline_counts_open_vaults() {
 }
 
 #[test]
+fn headline_while_the_first_vault_is_being_created() {
+    let mut view = showing(vec![]);
+    filled(&mut view, "new");
+    assert!(view.confirm().is_some());
+    assert_eq!(view.headline(), "ALL LOCKED");
+}
+
+#[test]
 fn headline_never_claims_locked_when_the_state_is_unknown() {
     let error = Error::new(ErrorKind::ServiceUnavailable, "no service");
     let mut view = showing(vec![vault("a", State::Unknown(error.clone()))]);

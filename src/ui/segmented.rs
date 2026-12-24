@@ -1,4 +1,4 @@
-use eframe::egui::{Rect, Ui, vec2};
+use eframe::egui::{Rect, Stroke, StrokeKind, Ui, vec2};
 
 use super::interaction::focus_ring;
 use super::{choice, sizes, theme};
@@ -39,6 +39,7 @@ impl<'a, T: Copy + PartialEq> Segmented<'a, T> {
             let step = (area.width() - line) / count as f32;
             let edge = |index: usize| ((area.left() + index as f32 * step) * scale).round() / scale;
             let mut picked = None;
+            let mut hovered = None;
             let mut focused = None;
             for (index, &(value, label)) in self.options.iter().enumerate() {
                 let across = edge(index)..=edge(index + 1) + line;
@@ -52,11 +53,21 @@ impl<'a, T: Copy + PartialEq> Segmented<'a, T> {
                 if response.clicked() {
                     picked = Some(value);
                 }
+                // A selected cell has no outline under the pointer: it fades.
+                if response.hovered() && !selected {
+                    hovered = Some(rect);
+                }
                 if response.has_focus() {
                     focused = Some((rect, response));
                 }
             }
-            // Drawn again on top, as the cell to the right covers one side of it.
+            // The cell to the right covers one side of the outline under the pointer and of the focus ring, so both
+            // are drawn again on top.
+            if let Some(rect) = hovered {
+                let outline = Stroke::new(sizes::STRONG_LINE, theme::INK);
+                ui.painter()
+                    .rect_stroke(rect, 0.0, outline, StrokeKind::Inside);
+            }
             if let Some((rect, response)) = focused {
                 focus_ring(ui.painter(), rect, &response, theme::RED);
             }

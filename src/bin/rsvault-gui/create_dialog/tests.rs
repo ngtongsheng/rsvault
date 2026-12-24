@@ -137,6 +137,18 @@ fn escape_goes_back_to_the_first_field() {
 }
 
 #[test]
+fn a_held_escape_takes_one_step_back() {
+    let mut window = Window::open(vec!['R']);
+    window.write("new");
+    window.press(Key::Enter);
+    window.press(Key::Enter);
+    for _ in 0..3 {
+        window.down(Key::Escape);
+    }
+    assert_eq!(window.form().step, Step::Place);
+}
+
+#[test]
 fn a_held_enter_on_the_next_button_takes_one_step() {
     let mut window = Window::open(vec!['R']);
     window.write("new");

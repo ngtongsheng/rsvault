@@ -95,7 +95,8 @@ impl<'a> Dialog<'a> {
             StrokeKind::Inside,
         );
         let inner = frame.shrink(sizes::RAISED_BORDER);
-        let footer_top = inner.bottom() - 2.0 * sizes::ACTION_MARGIN - sizes::ACTION_HEIGHT;
+        let footer_top =
+            inner.bottom() - 2.0 * sizes::ACTION_MARGIN - sizes::ACTION_HEIGHT - sizes::LINE;
 
         let mut area = Rect::from_min_max(inner.min, pos2(inner.right(), footer_top));
         if let Some(strip) = self.strip {
@@ -104,9 +105,10 @@ impl<'a> Dialog<'a> {
         let first = show_body(ui, area, self.title, body);
         let chosen = show_footer(ui, inner, footer_top, self.secondary, self.action);
 
-        let escaped = ui.input(|input| input.key_pressed(Key::Escape));
+        let escaped = ui.input(|input| newly_pressed(input, Key::Escape));
         // A focused button keeps the focus and takes Enter itself; a text field lets go of it.
-        let entered = ui.input(pressed_enter) && ui.memory(|memory| memory.focused().is_none());
+        let entered = ui.input(|input| newly_pressed(input, Key::Enter))
+            && ui.memory(|memory| memory.focused().is_none());
         let event = chosen
             .or(escaped.then_some(DialogEvent::Dismissed))
             .or(entered.then_some(DialogEvent::Confirmed));
@@ -128,17 +130,18 @@ fn reveal_id() -> Id {
     Id::unique("dialog-reveal-error")
 }
 
-/// A new press of Enter. A held key repeats, and must not confirm the dialog that it has just opened.
-fn pressed_enter(input: &InputState) -> bool {
+/// A new press of `wanted`, not the repeats of a held key: one press must not confirm the dialog that it has just
+/// opened, nor go on from one step back to closing the dialog.
+fn newly_pressed(input: &InputState, wanted: Key) -> bool {
     input.events.iter().any(|event| {
         matches!(
             event,
             Event::Key {
-                key: Key::Enter,
+                key,
                 pressed: true,
                 repeat: false,
                 ..
-            }
+            } if *key == wanted
         )
     })
 }
@@ -189,12 +192,14 @@ fn show_footer(
     secondary: &str,
     action: &str,
 ) -> Option<DialogEvent> {
-    ui.painter().hline(inner.x_range(), top, theme::ink_line());
+    // The line takes the first point of the footer.
+    ui.painter()
+        .hline(inner.x_range(), top + sizes::LINE / 2.0, theme::ink_line());
 
     let left = inner.left() + sizes::EDGE_MARGIN;
     let third = (inner.width() - 2.0 * sizes::EDGE_MARGIN - sizes::CONTROL_GAP) / 3.0;
     let back = Rect::from_min_size(
-        pos2(left, top + sizes::ACTION_MARGIN),
+        pos2(left, top + sizes::LINE + sizes::ACTION_MARGIN),
         vec2(third, sizes::ACTION_HEIGHT),
     );
     let go = Rect::from_min_size(

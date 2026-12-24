@@ -23,11 +23,11 @@ impl Icon {
         };
         match self {
             Self::Info => {
-                painter.circle_stroke(center, 6.5, Stroke::new(THICK, color));
-                line(vec2(0.0, -0.8), vec2(0.0, 3.2), THICK);
-                line(vec2(0.0, -3.5), vec2(0.0, -2.3), THICK);
+                painter.circle_stroke(center, 5.7, Stroke::new(THIN, color));
+                line(vec2(0.0, -0.7), vec2(0.0, 2.8), THICK);
+                line(vec2(0.0, -3.3), vec2(0.0, -1.9), THICK);
             }
-            Self::Minimize => line(vec2(-3.5, 0.0), vec2(3.5, 0.0), THIN),
+            Self::Minimize => line(vec2(-3.0, 0.0), vec2(3.0, 0.0), THIN),
             Self::Close => {
                 line(vec2(-4.0, -4.0), vec2(4.0, 4.0), THIN);
                 line(vec2(-4.0, 4.0), vec2(4.0, -4.0), THIN);

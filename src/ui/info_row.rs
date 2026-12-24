@@ -35,10 +35,15 @@ impl Widget for InfoRow<'_> {
         let width = ui.available_width();
         let rect = allocate(ui, vec2(width, sizes::INFO_ROW_HEIGHT));
         let painter = ui.painter();
+        // A line ends where its row does; the one above the first row stands just outside it.
+        let line = |edge: f32| {
+            let y = edge - sizes::LINE / 2.0;
+            painter.hline(rect.x_range(), y, theme::ink_line());
+        };
         if self.first {
-            painter.hline(rect.x_range(), rect.top(), theme::ink_line());
+            line(rect.top());
         }
-        painter.hline(rect.x_range(), rect.bottom(), theme::ink_line());
+        line(rect.bottom());
         let top = rect.top() + TEXT_TOP;
         let label = theme::ROW.layout(painter, self.label, theme::BLACK, width);
         let room = width - label.size().x - sizes::CONTROL_GAP;
