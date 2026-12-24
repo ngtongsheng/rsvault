@@ -1,6 +1,6 @@
 # Components of the vault window
 
-`rsvault::ui` holds square, flat egui components. See all of them, in every state, with `cargo run --example gallery`.
+`vvault::ui` holds square, flat egui components. See all of them, in every state, with `cargo run --example gallery`.
 Call `theme::install(ctx)` before the first frame. The interface they share is in the module docs, `src/ui/mod.rs`.
 
 ## Red and black

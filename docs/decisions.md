@@ -118,6 +118,7 @@ stay `rsvault`. egui and eframe are pure Rust, so the password stays in our own 
 in `src/ops/` instead of running the CLI, so no password goes over a pipe between processes. Closing the window leaves
 vaults on, as the service serves them. It ships in the MSI only: the zip is the CLI without a service, where `on` and
 `off` cannot work. Rejected: Tauri; Slint; shelling out to the CLI; locking on close; a separate installer.
+Superseded (names): see "2026-12-25 · rsvault is renamed to vvault".
 
 ## 2026-12-23 · the window draws with wgpu
 eframe's `glow` renderer needs OpenGL 2.0 and the window exits without it, as seen in Windows
@@ -178,3 +179,15 @@ which could hold a service thread for ever. Rejected: a flush with a deadline, w
 ## 2026-12-24 · winget templates hold no version
 `scripts/winget-manifest.ps1` takes version and hash from the release's `SHA256SUMS`, so the files in
 `packaging/winget/` need no edit per release.
+
+## 2026-12-25 · rsvault is renamed to vvault
+Entries above keep the old name, as written at the time.
+- The app name stays "Vault"; command, crate, repo, service, pipe, MSI and winget id are `vvault`, the window is
+  `vvault-gui.exe`, the group `vvault Users`. One brand: a plain app name and a command with its first letter doubled.
+  Rejected: a repo named `vault`, which is hard to find and was not free.
+- The vault file format does not change (`RSVAULT2`, the `RSVAULT1` check, `.rsv`), so existing vaults open. Rejected:
+  new magic.
+- No fallback to old names in the code (settings folder, pipe, service, command alias): nobody used them yet. Rejected:
+  a compatibility layer.
+- The MSI keeps its `UpgradeCode`, so installing vvault removes rsvault in one run with one admin prompt; components
+  whose install path changes get new GUIDs. Rejected: a separate uninstall.

@@ -1,8 +1,8 @@
-# Using rsvault
+# Using Vault
 
-This guide takes you through the everyday tasks, after you have [installed rsvault](install.md). Each task is shown in the Vault window first, then as a command.
+This guide takes you through the everyday tasks, after you have [installed Vault](install.md). Each task is shown in the Vault window first, then as a command.
 
-rsvault is a beta. **If you lose a password, the files in that vault are gone.** Keep a backup.
+Vault is a beta. **If you lose a password, the files in that vault are gone.** Keep a backup.
 
 - [Before you start](#before-you-start)
 - [Make a vault](#make-a-vault)
@@ -27,7 +27,7 @@ A vault is one file, named like `taxes.rsv`. While it is **on**, you see it as a
 
 Each box is one vault. Click the box to turn the vault on or off. The `···` button opens its menu.
 
-**The command line:** open a terminal and type the command. It works on the same list of vaults as the window. To use rsvault from scripts, see [rsvault for agents](agents.md).
+**The command line:** open a terminal and type the command. It works on the same list of vaults as the window. To use Vault from scripts, see [Vault for agents](agents.md).
 
 ## Make a vault
 
@@ -41,11 +41,11 @@ Click **+ New vault**. There are three steps.
 
 **2. Folder or drive.** This is how the vault appears when it is on. You cannot change it later.
 
-- **Folder:** the vault file and the vault's folder go in `C:\Users\you\rsvault`. Use the folder button to pick another place on this PC. The vault's own folder appears when the vault is on.
+- **Folder:** the vault file and the vault's folder go in `C:\Users\you\vvault`. Use the folder button to pick another place on this PC. The vault's own folder appears when the vault is on.
 
   <img src="images/window-new-2.png" width="300" alt="Step 2: show as a folder">
 
-- **Drive:** pick a free letter. In the window, the vault file of a drive vault always goes in `C:\Users\you\rsvault`.
+- **Drive:** pick a free letter. In the window, the vault file of a drive vault always goes in `C:\Users\you\vvault`.
 
   <img src="images/window-new-2-drive.png" width="300" alt="Step 2: show as a drive letter">
 
@@ -53,12 +53,12 @@ Click **+ New vault**. There are three steps.
 
 <img src="images/window-new-3.png" width="300" alt="Step 3: password and repeat password">
 
-The box says `CREATING` until the file is written. rsvault writes the whole file, so a large vault takes much longer than a small one: 64 MB took under a second on the test PC, and a 100 GB vault writes about 1,600 times as much. The window will not close while it works.
+The box says `CREATING` until the file is written. Vault writes the whole file, so a large vault takes much longer than a small one: 64 MB took under a second on the test PC, and a 100 GB vault writes about 1,600 times as much. The window will not close while it works.
 
 Command line (it asks for the folder and the password):
 
 ```
-rsvault create taxes --size 1G
+vvault create taxes --size 1G
 ```
 
 Add `--drive R` for a drive letter. Add `--path` and `--mount` to choose the vault file and the folder yourself.
@@ -76,7 +76,7 @@ The vault opens in Explorer and its box turns red. The first time takes longer, 
 Command line:
 
 ```
-rsvault on taxes
+vvault on taxes
 ```
 
 An on vault in Explorer, here `documents`, shown as drive `R:`:
@@ -88,26 +88,26 @@ An on vault in Explorer, here `documents`, shown as drive `R:`:
 Use the folder or drive like any other. Open, save, copy and delete files there.
 
 - **To open it again:** `···`, then **Open folder**. Do not click the red box for this: that turns the vault off.
-- **Free space:** `rsvault status` shows it for vaults that are on. When the vault is full you cannot make it bigger.
+- **Free space:** `vvault status` shows it for vaults that are on. When the vault is full you cannot make it bigger.
 - **To move files in:** copy them, check the copies open, then delete the originals. The originals may still be in the Recycle Bin or a backup.
 - **While it is off:** do not save files into the place where a folder vault appears. They would not be encrypted, and the vault would not turn on until you move them out.
 
 Command line, to list your vaults with their state, file and folder or drive:
 
 ```
-rsvault status
+vvault status
 ```
 
 ## Turn it off
 
-First save your work and close the files. rsvault does not check for open files, so unsaved changes can be lost.
+First save your work and close the files. Vault does not check for open files, so unsaved changes can be lost.
 
 Then click the red box. It does not ask for the password. The folder or drive goes away.
 
 Command line:
 
 ```
-rsvault off taxes
+vvault off taxes
 ```
 
 **Closing the window does not turn a vault off.** Locking the screen or signing out does not either. Restarting or shutting down the PC does.
@@ -125,19 +125,19 @@ If the vault is on, it is turned off first, even if the password then turns out 
 Command line (it asks for the password):
 
 ```
-rsvault delete taxes
+vvault delete taxes
 ```
 
 **To take a vault off the list but keep its file:** move the file somewhere else first, then delete the vault. No password is needed when the file is gone.
 
 ## Back up and restore
 
-rsvault makes no backups. A backup is a copy of the vault file.
+Vault makes no backups. A backup is a copy of the vault file.
 
 **Back up**
 
 1. **Turn the vault off.** A copy made while it is on can be half written and useless.
-2. Find the file. It is usually in `%USERPROFILE%\rsvault` (paste that into Explorer's address bar). `rsvault status` shows the exact place.
+2. Find the file. It is usually in `%USERPROFILE%\vvault` (paste that into Explorer's address bar). `vvault status` shows the exact place.
 3. Copy the `.rsv` file to another disk or to your backup service.
 
 The copy opens with the same password. It holds your files as they were when you copied it.
@@ -145,7 +145,7 @@ The copy opens with the same password. It holds your files as they were when you
 Command line, to find the file (then copy it in Explorer):
 
 ```
-rsvault status
+vvault status
 ```
 
 **Restore, when the vault is still on the list:** turn it off, then copy your backup over the vault file, under the same file name.
@@ -162,9 +162,9 @@ The new vault can have another name, and can be a folder or a drive. We tested t
 
 **The files are gone.** There is no recovery key and no reset, and nobody can open the vault for you.
 
-To remove the dead vault from the list, delete its `.rsv` file in Explorer, then delete the vault (`···`, then **Delete**, or `rsvault delete taxes`).
+To remove the dead vault from the list, delete its `.rsv` file in Explorer, then delete the vault (`···`, then **Delete**, or `vvault delete taxes`).
 
-rsvault also cannot change a password. There is no command and no button for it.
+Vault also cannot change a password. There is no command and no button for it.
 
 ## What others on this PC can see
 
@@ -209,8 +209,8 @@ The vault protects the files inside it, not the traces that opening them leaves 
 | Message | What to do |
 |---|---|
 | `wrong password, or the vault header was modified` | Type it again; check Caps Lock and the keyboard language. If you are sure it is right, restore a backup. |
-| `the rsvault service is not running ...` or `cannot reach the rsvault service` | See [when something goes wrong](install.md#when-something-goes-wrong). The window then shows `STATE UNKNOWN`. |
-| `only members of rsvault Users and the user who installed rsvault may use it` | An administrator has to [add your account](install.md#accounts-and-access). |
+| `the vvault service is not running ...` or `cannot reach the vvault service` | See [when something goes wrong](install.md#when-something-goes-wrong). The window then shows `STATE UNKNOWN`. |
+| `only members of vvault Users and the user who installed vvault may use it` | An administrator has to [add your account](install.md#accounts-and-access). |
 | `mount folder ... is not empty` | Move the files in that folder elsewhere, then try again. |
 | `drive ... is already in use` | Unplug or disconnect whatever has the vault's letter. |
 | `... is a junction or symbolic link` or `... is not a full path on a local drive` | A folder vault must appear in an ordinary folder on a disk in this PC. |

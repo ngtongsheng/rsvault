@@ -1,11 +1,11 @@
-# How rsvault works
+# How Vault works
 
-rsvault keeps private files in one encrypted file on Windows. While the vault is on, the file shows up as an ordinary
+Vault keeps private files in one encrypted file on Windows. While the vault is on, the file shows up as an ordinary
 folder or drive that any program can use. While it is off, there is only the file. This article covers why the folder
 comes from a loopback iSCSI disk, how the keys are derived, where the trust boundaries sit, what `on` and `off` do,
 and what an attacker-style review found in our own code.
 
-It describes rsvault, a beta that no outside human has reviewed. [SECURITY.md](../SECURITY.md) has the short
+It describes Vault, a beta that no outside human has reviewed. [SECURITY.md](../SECURITY.md) has the short
 version of what it protects against and what it does not.
 
 ## The problem
@@ -24,11 +24,11 @@ tools. We did not want to write a filesystem or make users install a third-party
 Encrypting a file is the easy part. Presenting it as a live folder is where the choices are:
 
 1. **Decrypt to a folder, re-encrypt on close.** Plaintext lands on the SSD, and deleting it does not erase it.
-2. **A user-mode filesystem** (WinFsp-style). rsvault would implement a whole filesystem, and the driver must be
+2. **A user-mode filesystem** (WinFsp-style). Vault would implement a whole filesystem, and the driver must be
    installed.
 3. **A virtual-disk driver** (ImDisk-style). Windows runs its own NTFS on the disk, but the driver is a third-party
    kernel component.
-4. **Loopback iSCSI.** Windows ships an iSCSI initiator. rsvault runs a small iSCSI target on 127.0.0.1 that serves
+4. **Loopback iSCSI.** Windows ships an iSCSI initiator. Vault runs a small iSCSI target on 127.0.0.1 that serves
    decrypted sectors; the initiator attaches it as a local disk and Windows' own NTFS mounts it. No third-party
    driver, no own filesystem, plaintext only in memory and in the mounted volume.
 
@@ -47,17 +47,17 @@ one LUN of 512-byte blocks.
 
 Mounting a disk needs administrator rights, and `on` should not prompt for UAC. So the work is split:
 
-- **`rsvault.exe` as a CLI**, running as the user. It reads the user's vault list, asks for the password and talks to
+- **`vvault.exe` as a CLI**, running as the user. It reads the user's vault list, asks for the password and talks to
   the service.
-- **`rsvault-gui.exe`, the Vault window**, also running as the user. It does what the CLI does through the same
+- **`vvault-gui.exe`, the Vault window**, also running as the user. It does what the CLI does through the same
   library operations (`src/ops/`); see [The Vault window](#the-vault-window).
-- **The rsvault service**, `rsvault.exe` run by the Service Control Manager as LocalSystem. It unlocks vaults,
+- **The vvault service**, `vvault.exe` run by the Service Control Manager as LocalSystem. It unlocks vaults,
   runs one iSCSI target per vault that is on, drives the initiator through WMI, formats and mounts the volume, and
   holds the keys.
-- **The named pipe `\\.\pipe\rsvault`** between them, one JSON line per request and one per reply.
+- **The named pipe `\\.\pipe\vvault`** between them, one JSON line per request and one per reply.
 - **Windows itself**: the Microsoft iSCSI initiator, the disk stack and NTFS.
 
-![Components of rsvault and the trust boundaries between the user, the SYSTEM service, the loopback link and NTFS.](architecture/03-components.svg)
+![Components of Vault and the trust boundaries between the user, the SYSTEM service, the loopback link and NTFS.](architecture/03-components.svg)
 
 *The CLI and the window run as the user, the service as SYSTEM; the pipe, the loopback port and the vault file are the
 boundaries an attacker can reach.*
@@ -73,7 +73,7 @@ and every folder above it are opened without following junctions and held withou
 
 ## The Vault window
 
-`rsvault-gui.exe` is a second binary of the same crate, built with egui and eframe and drawn with wgpu. The MSI installs
+`vvault-gui.exe` is a second binary of the same crate, built with egui and eframe and drawn with wgpu. The MSI installs
 it with a Start menu shortcut "Vault", which is also the window title; the zip holds the CLI only.
 
 The window and the CLI are two front ends over one set of operations in `src/ops/` (status, create, on, off, delete),
@@ -105,7 +105,7 @@ A vault is one preallocated file in three parts. The full layout is in [format.m
   80-byte wrapped master key (64 bytes of ciphertext, 16-byte tag).
 - **Data area.** Sector `n` lives at file offset `1048576 + n * 512`.
 - **Backup header.** The same 177 bytes. If the primary is damaged, unlock uses the backup and never rewrites the
-  primary. `rsvault on` then prints a warning (not with `--json`); the Vault window shows none.
+  primary. `vvault on` then prints a warning (not with `--json`); the Vault window shows none.
 
 The factor byte is reserved for a keyfile or FIDO2 factor; today only 0, password only, is accepted. The filesystem
 and adapter tags let a future macOS build refuse a Windows vault cleanly. `create` fills the data area with
@@ -158,14 +158,14 @@ Writes run the same path in reverse, encrypting a copy of the sectors before the
 
 ## Turning a vault on
 
-![Sequence of rsvault on from the CLI through the service, the iSCSI target, the initiator and NTFS.](architecture/07-turn-on.svg)
+![Sequence of vvault on from the CLI through the service, the iSCSI target, the initiator and NTFS.](architecture/07-turn-on.svg)
 
 *`on` checks the caller, unlocks the vault, serves it with a fresh CHAP secret, then mounts and locks down the
 volume.*
 
 1. The CLI creates the empty mount folder as the user (none is needed for a drive letter) and asks for the password.
-2. It sends nothing unless the pipe's server process is the rsvault service, so a squatter gets no password.
-3. The service impersonates the client and opens a marker file that the `rsvault Users` group and the installing
+2. It sends nothing unless the pipe's server process is the vvault service, so a squatter gets no password.
+3. The service impersonates the client and opens a marker file that the `vvault Users` group and the installing
    user can read: the access test.
 4. It looks up the client's account by process id and lets Windows confirm it: the client's token must open a pipe
    made for that account alone. If the account has a vault of this name on, it stops here. As the client, it opens the
@@ -184,7 +184,7 @@ If a mount step fails, the service detaches and stops the server, dropping the k
 
 ## Turning a vault off
 
-![Sequence of rsvault off, including the failure path where the keys are dropped even though detach failed.](architecture/08-turn-off.svg)
+![Sequence of vvault off, including the failure path where the keys are dropped even though detach failed.](architecture/08-turn-off.svg)
 
 *`off` unmounts first and then stops the server; if unmounting fails, the keys are still dropped.*
 
@@ -207,7 +207,7 @@ Access control is layered; most layers were added after a review showed the earl
 
 *Five checks stand between a local account and another user's plaintext.*
 
-1. **Pipe access list.** SYSTEM full control, the `rsvault Users` group and the installing user may connect, read
+1. **Pipe access list.** SYSTEM full control, the `vvault Users` group and the installing user may connect, read
    and write but not serve the pipe, nobody else. The MSI's elevated install step creates the group and adds the installing user to it.
 2. **Marker file.** A file the service opens as the client, readable by the group and the installing user (besides
    SYSTEM and Administrators): the kernel rechecks access.
@@ -219,7 +219,7 @@ Access control is layered; most layers were added after a review showed the earl
 
 Since v0.1.3 the MSI also grants the installing user directly in layers 1 and 2, because new group membership only
 reaches a session at the next sign-in; where the diagrams say group members, that user is included. The same
-installer adds the install folder to the system `PATH`, so a new terminal finds `rsvault`. A repair drops the direct
+installer adds the install folder to the system `PATH`, so a new terminal finds `vvault`. A repair drops the direct
 grant, an install run as SYSTEM grants the group only, and upgrading from 0.1.2 or older recreates the group. v0.1.3
 and older created the group with the launching user's token, so they fail with error 1603 unless installed from an admin
 prompt.
@@ -292,7 +292,7 @@ the target cannot tell who connects, so the flood is documented as a known limit
 - **Defaults belong to someone else's threat model.** NTFS's default root permissions are reasonable for a USB stick
   and wrong for a vault. Anything SYSTEM creates on behalf of a user needs its permissions set explicitly and then
   read back.
-- **Group membership answers "may use rsvault", not "may touch this vault".** Authorization needs the object's owner
+- **Group membership answers "may use Vault", not "may touch this vault".** Authorization needs the object's owner
   in the check. Here the kernel does it: the owner-only access list doubles as the ownership test.
 - **Permission changes do not revoke open handles.** A handle opened during the window before the access list is set
   keeps its rights. Fixing permissions after the fact is weaker than never exposing the object.
@@ -319,11 +319,11 @@ connection; that is the obvious place to look if throughput needs to go up.
 
 ## Limits
 
-rsvault does not protect against an administrator, SYSTEM, or malware running as the user while a vault is on. It
+Vault does not protect against an administrator, SYSTEM, or malware running as the user while a vault is on. It
 does not detect tampering with the data area. It does not hide that a file is a vault: the header starts with a
 fixed magic, and the file size is the vault size. Anything Windows records outside the vault (recent files,
 thumbnails, the search index, hibernation) can leak names and content. [SECURITY.md](../SECURITY.md) lists these and
 every known limitation.
 
-The source is at https://github.com/ngtongsheng/rsvault. Security reports go through the repository's private
+The source is at https://github.com/ngtongsheng/vvault. Security reports go through the repository's private
 vulnerability reporting, as described in SECURITY.md.
