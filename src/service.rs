@@ -3,74 +3,50 @@
 //! and for the user who installed rsvault, whose sign-in token does not show the new membership yet.
 //!
 //! Client check, on top of the pipe's DACL: the service impersonates the client and opens the install
-//! folder's marker file, which only they may read. Ownership of a vault that is on is the same kind of
-//! check: the client must be able to open the vault volume's root, whose DACL `on` limits to the owner,
+//! folder's marker file, which only they may read. A vault that is on belongs to the account that turned it on, and
+//! `off` and `status` check that the client can open the vault volume's root, whose DACL `on` limits to the owner,
 //! SYSTEM and Administrators. Passwords are never logged.
+//!
+//! Locks: `attachments` is held while a disk is attached or detached, and the table in `mounted` only for a moment.
+//! Whoever needs both takes `attachments` first. Nothing a client controls is opened under the table's lock.
 
-use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufReader, Write};
+use std::io::{self, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-use interprocess::os::windows::named_pipe::{
-    DuplexPipeStream, PipeListener, PipeListenerOptions, pipe_mode,
-};
+use interprocess::os::windows::named_pipe::{PipeListener, PipeListenerOptions, pipe_mode};
 use windows_services::{Command as ServiceCommand, Service};
 
-use crate::hidden_process;
-use crate::ipc::{self, OnVault, Request, Response};
+use crate::attachments::{Attachments, InUse};
+use crate::client_account;
+use crate::ipc::{self, Client, OnVault, Request, Response};
 use crate::mount::{self, MountPoint};
+use crate::mounted_vaults::{self, MountedVaults, VaultKey};
+use crate::portal_list::PortalList;
 use crate::registry::Registry;
-use crate::server::{self, VaultServer};
+use crate::server::VaultServer;
+use crate::service_log::ServiceLog;
 use crate::storage;
+use crate::vault;
 use crate::{Error, ErrorKind};
 
 type Listener = PipeListener<pipe_mode::Bytes, pipe_mode::Bytes>;
-type Client = DuplexPipeStream<pipe_mode::Bytes>;
 
 pub const SERVICE: &str = "rsvault";
 /// Readable by the `rsvault Users` group and the installing user; the service opens it while impersonating a pipe client.
 pub const MARKER: &str = "allowed-user";
-const ERROR_SERVICE_DOES_NOT_EXIST: i32 = 1060;
+/// The installer's folder for the service's own files, which only SYSTEM and Administrators can open.
+const PRIVATE_FOLDER: &str = "service";
 const ACCEPT_RETRY: Duration = Duration::from_secs(1);
-
-fn sc(args: &[&str]) -> io::Result<(i32, String)> {
-    let out = hidden_process::command("sc.exe").args(args).output()?;
-    let code = out.status.code().unwrap_or(-1);
-    Ok((code, String::from_utf8_lossy(&out.stdout).into_owned()))
-}
-
-fn sc_failed(args: &[&str], code: i32, out: &str) -> io::Error {
-    io::Error::other(format!(
-        "sc.exe {} failed ({code}): {}",
-        args.join(" "),
-        out.trim()
-    ))
-}
-
-/// The number after `key :` on the first such line, e.g. `STATE : 4 RUNNING` or `PID : 1234`.
-fn sc_field(output: &str, key: &str) -> Option<u32> {
-    output.lines().find_map(|line| {
-        let (label, value) = line.split_once(':')?;
-        if label.trim() != key {
-            return None;
-        }
-        value.split_whitespace().next()?.parse().ok()
-    })
-}
+const FILE_SHARE_READ: u32 = 0x0000_0001;
 
 /// The service's pid while it runs; `None` if it is not installed or not running.
 pub fn service_pid() -> io::Result<Option<u32>> {
-    let args = ["queryex", SERVICE];
-    match sc(&args)? {
-        (0, out) => Ok(sc_field(&out, "PID").filter(|&pid| pid != 0)),
-        (ERROR_SERVICE_DOES_NOT_EXIST, _) => Ok(None),
-        (code, out) => Err(sc_failed(&args, code, &out)),
-    }
+    storage::service_process_id(SERVICE)
 }
 
 /// A vault that is on.
@@ -82,9 +58,9 @@ struct Mounted {
 
 struct Host {
     marker: PathBuf,
-    log: PathBuf,
-    /// The vaults that are on, by name.
-    mounted: Mutex<BTreeMap<String, Mounted>>,
+    log: Arc<ServiceLog>,
+    mounted: MountedVaults<Mounted>,
+    attachments: Mutex<Attachments>,
 }
 
 fn other(message: impl ToString) -> io::Error {
@@ -97,10 +73,16 @@ pub fn run(group_sid: &str, user_sid: Option<&str>) -> io::Result<()> {
     let dir = exe
         .parent()
         .ok_or_else(|| other("service exe has no folder"))?;
+    let private = dir.join(PRIVATE_FOLDER);
+    let log = Arc::new(ServiceLog::new(private.clone()));
     let host = Arc::new(Host {
         marker: dir.join(MARKER),
-        log: dir.join("service.log"),
-        mounted: Mutex::new(BTreeMap::new()),
+        log: Arc::clone(&log),
+        mounted: MountedVaults::new(),
+        attachments: Mutex::new(Attachments::new(
+            PortalList::new(private.join("portals")),
+            log,
+        )),
     });
     // First instance only: if another process already owns the pipe name, fail instead of sharing it.
     let listener = PipeListenerOptions::new()
@@ -129,18 +111,23 @@ pub fn run(group_sid: &str, user_sid: Option<&str>) -> io::Result<()> {
 }
 
 impl Host {
-    /// Appends one line to the service log. A failed log write has nowhere better to go, so it is dropped.
     fn log(&self, line: &str) {
-        let secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&self.log) {
-            writeln!(file, "{secs} {line}").ok();
-        }
+        self.log.write(line);
     }
 
-    fn mounted(&self) -> MutexGuard<'_, BTreeMap<String, Mounted>> {
-        self.mounted.lock().unwrap_or_else(PoisonError::into_inner)
+    fn attachments(&self) -> MutexGuard<'_, Attachments> {
+        self.attachments
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn in_use(&self) -> InUse {
+        let (iqns, ports) = self
+            .mounted
+            .read(|_, on| (on.server.iqn().to_owned(), on.server.port()))
+            .into_iter()
+            .unzip();
+        InUse { iqns, ports }
     }
 
     fn accept(self: Arc<Self>, listener: &Listener) {
@@ -162,14 +149,32 @@ impl Host {
         let pid = client
             .client_process_id()
             .map_or_else(|_| "?".to_owned(), |pid| pid.to_string());
-        let response = self.checked_request(client).unwrap_or_else(|e| {
-            self.log(&format!("client pid {pid}: refused: {e}"));
-            Response::Failed {
-                kind: e.kind,
-                message: e.message,
+        // The request is read first because a pipe server can impersonate its client only after reading from the pipe.
+        let request = match ipc::read_request(client, ipc::REQUEST_TIME) {
+            Ok(request) => request,
+            // A client that does not write may not read either, so a reply could hold this thread for ever.
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+                self.log(&format!("client pid {pid}: dropped: {e}"));
+                return;
             }
-        });
-        let sent = ipc::encode(&response).and_then(|line| {
+            Err(e) => return self.reply(client, &pid, &self.refusal(&pid, e.into())),
+        };
+        let response = self
+            .checked_request(client, request)
+            .unwrap_or_else(|e| self.refusal(&pid, e));
+        self.reply(client, &pid, &response);
+    }
+
+    fn refusal(&self, pid: &str, e: Error) -> Response {
+        self.log(&format!("client pid {pid}: refused: {e}"));
+        Response::Failed {
+            kind: e.kind,
+            message: e.message,
+        }
+    }
+
+    fn reply(&self, client: &Client, pid: &str, response: &Response) {
+        let sent = ipc::encode(response).and_then(|line| {
             let mut writer = client;
             writer.write_all(&line)?;
             writer.flush()
@@ -179,10 +184,8 @@ impl Host {
         }
     }
 
-    /// Reads, authenticates and validates one request, then runs it. The request is read first because a
-    /// pipe server can impersonate its client only after reading from the pipe.
-    fn checked_request(&self, client: &Client) -> Result<Response, Error> {
-        let request: Request = ipc::decode(BufReader::new(client))?;
+    /// Authenticates and validates one request, then runs it.
+    fn checked_request(&self, client: &Client, request: Request) -> Result<Response, Error> {
         if !self.is_allowed_user(client)? {
             return Err(Error::new(
                 ErrorKind::Other,
@@ -190,23 +193,39 @@ impl Host {
             ));
         }
         request.validate().map_err(Error::other)?;
-        Ok(self.handle(client, request))
+        let account = client_account::confirmed_account(client)?;
+        Ok(self.handle(client, &account, request))
     }
 
     fn is_allowed_user(&self, client: &Client) -> io::Result<bool> {
         can_open_as_client(client, &self.marker, OpenOptions::new().read(true))
     }
 
-    /// The client can read the vault's volume root: its owner, or an administrator.
-    fn owns(client: &Client, on: &Mounted) -> io::Result<bool> {
+    /// The vaults the client may see and turn off: those whose volume root it can read, as their owner or as an
+    /// administrator. One whose check fails is left out, unless it is the client's own.
+    fn visible(
+        &self,
+        client: &Client,
+        account: &str,
+        candidates: Vec<(VaultKey, PathBuf)>,
+    ) -> io::Result<Vec<VaultKey>> {
         let options = OpenOptions::new()
             .read(true)
             .custom_flags(mount::FILE_FLAG_BACKUP_SEMANTICS)
             .clone();
-        can_open_as_client(client, &on.volume, &options)
+        let mut visible = Vec::new();
+        for (key, volume) in candidates {
+            match can_open_as_client(client, &volume, &options) {
+                Ok(true) => visible.push(key),
+                Ok(false) => {}
+                Err(e) if key.account == account => return Err(e),
+                Err(e) => self.log(&format!("ownership check of {} failed: {e}", key.name)),
+            }
+        }
+        Ok(visible)
     }
 
-    fn handle(&self, client: &Client, request: Request) -> Response {
+    fn handle(&self, client: &Client, account: &str, request: Request) -> Response {
         let (what, outcome): (String, Result<Response, Error>) = match &request {
             Request::On {
                 name,
@@ -214,16 +233,18 @@ impl Host {
                 password,
             } => (
                 format!("on {name}"),
-                self.on(client, name, app_dir, password.as_bytes())
+                self.on(client, account, name, app_dir, password.as_bytes())
                     .map(Response::Done),
             ),
             Request::Off { name } => (
                 format!("off {name}"),
-                self.off(client, name).map(Response::Done),
+                self.off(client, account, name).map(Response::Done),
             ),
             Request::Status => (
                 "status".to_owned(),
-                Ok(Response::Status(self.status(client))),
+                self.status(client, account)
+                    .map(Response::Status)
+                    .map_err(Error::from),
             ),
         };
         match outcome {
@@ -241,59 +262,45 @@ impl Host {
         }
     }
 
-    /// Returns the message for the user, with a warning when only the backup header opened. The lock is held
-    /// through unlock and attach, so requests run one at a time.
+    /// Returns the message for the user, with a warning when only the backup header opened. Only the attach runs under
+    /// a lock that other accounts' requests need.
     fn on(
         &self,
         client: &Client,
+        account: &str,
         name: &str,
         app_dir: &Path,
         password: &[u8],
     ) -> Result<String, Error> {
-        let mut mounted = self.mounted();
-        if mounted.contains_key(name) {
-            return Err(Error::new(
-                ErrorKind::Conflict,
-                format!("{name} is already on"),
-            ));
-        }
+        // First, so a vault that is on gets its own answer and not that its file is in use.
+        let reservation = self.mounted.reserve(account, name)?;
         let (file, mount_point) = self.open_as_client(client, name, app_dir)?;
-        let owner = client_sid(client)?;
+        let device = vault::unlock(file, password)?;
+        let primary_header_damaged = device.primary_header_damaged();
         // Impersonation has ended: the iSCSI target and the mount need SYSTEM. The mount folder stays held
         // from the client's check until attach returns, so the path SYSTEM mounts on is the one checked.
-        let access = mount_point.access_path().display();
-        let server = VaultServer::start(name, file, password)?;
-        let iqn = server::iqn(name);
-        let attached = mount::attach(
-            &iqn,
-            server.port(),
-            server.chap(),
-            name,
-            &mount_point,
-            &owner,
-        );
-        drop(mount_point);
+        let attachments = self.attachments();
+        self.mounted.check_not_stopping()?;
+        let server = VaultServer::start(device)?;
+        let attached = attachments.attach(&server, name, &mount_point, account, &self.in_use());
         let volume = match attached {
             Ok(volume) => volume,
             Err(e) => {
-                // Nothing the user wrote is on the disk yet, so the server stops even if detach fails.
-                if let Err(detach) = mount::detach(&iqn, Some(server.port())) {
-                    self.log(&format!("on {name}: detach after failed mount: {detach}"));
-                }
+                // Nothing the user wrote is on the disk yet, so the server stops even if detach failed.
                 if let Err(stop) = server.stop() {
                     self.log(&format!("on {name}: stop after failed mount: {stop}"));
                 }
                 return Err(e.into());
             }
         };
-        let mut message = format!("{name} is on at {access}");
-        if server.primary_header_damaged() {
+        reservation.fill(Mounted { server, volume });
+        let mut message = format!("{name} is on at {}", mount_point.access_path().display());
+        if primary_header_damaged {
             message.push_str(
                 "\nwarning: the primary vault header is damaged; opened with the backup header at the end \
                  of the file. Copy your files out and recreate the vault.",
             );
         }
-        mounted.insert(name.to_owned(), Mounted { server, volume });
         Ok(message)
     }
 
@@ -309,50 +316,77 @@ impl Host {
         let _as_client = client.impersonate_client()?;
         let registry = Registry::load_from(app_dir)?;
         let entry = registry.get(name)?.clone();
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&entry.file)
+        let file = open_vault_file(&entry.file)
             .map_err(|e| Error::other(format!("vault file {}: {e}", entry.file.display())))?;
         Ok((file, MountPoint::as_client(&entry)?))
     }
 
-    /// Also cleans up a connection left by an earlier run when `name` is not the vault that is on. Another
-    /// user's vault gets the reply for a vault that is not on and stays on.
-    fn off(&self, client: &Client, name: &str) -> Result<String, Error> {
-        let mut mounted = self.mounted();
-        if !may_turn_off(mounted.get(name), |on| Self::owns(client, on))? {
-            return Ok(not_on(name));
-        }
+    /// Another user's vault gets the reply for a vault that is not on and stays on. When there is nothing to turn off,
+    /// this cleans up connections left by an earlier run.
+    fn off(&self, client: &Client, account: &str, name: &str) -> Result<String, Error> {
+        let attachments = self.attachments();
+        let candidates = self
+            .mounted
+            .read(|key, on| (key.clone(), on.volume.clone()))
+            .into_iter()
+            .filter(|(key, _)| key.name == name)
+            .collect();
+        let visible = self.visible(client, account, candidates)?;
+        let Some(key) = mounted_vaults::pick_to_turn_off(visible, account)? else {
+            let cleaned = attachments.clean_up(&self.in_use());
+            return finish_off(name, cleaned, None::<()>, |()| Ok(()));
+        };
+        let target = self
+            .mounted
+            .read(|other, on| {
+                (*other == key).then(|| (on.server.iqn().to_owned(), on.server.port()))
+            })
+            .into_iter()
+            .flatten()
+            .next();
         // Unmount before stopping the server, so Windows does not lose a disk it still has mounted.
-        let port = mounted.get(name).map(|on| on.server.port());
-        let detached = mount::detach(&server::iqn(name), port);
-        let on = mounted.remove(name).map(|on| on.server);
+        let detached = match target {
+            Some((iqn, port)) => attachments.detach(&iqn, port),
+            None => Ok(()),
+        };
+        let on = self.mounted.remove(&key).map(|on| on.server);
         finish_off(name, detached, on, VaultServer::stop)
     }
 
-    /// Only the caller's own vaults; one whose ownership cannot be checked is left out.
-    fn status(&self, client: &Client) -> Vec<OnVault> {
-        let mounted = self.mounted();
-        owned_names(&mounted, |name, on| {
-            Self::owns(client, on).unwrap_or_else(|e| {
-                self.log(&format!("status: ownership check of {name} failed: {e}"));
-                false
+    /// Only the caller's own vaults, and for an administrator the others' too. Holds no lock while it asks Windows.
+    fn status(&self, client: &Client, account: &str) -> io::Result<Vec<OnVault>> {
+        let on = self
+            .mounted
+            .read(|key, on| (key.clone(), on.volume.clone(), on.server.iqn().to_owned()));
+        let mut visible = Vec::new();
+        for (key, volume, iqn) in on {
+            let own = self
+                .visible(client, account, vec![(key, volume)])
+                .unwrap_or_else(|e| {
+                    self.log(&format!("status: ownership check failed: {e}"));
+                    Vec::new()
+                });
+            visible.extend(own.into_iter().map(|key| (key, iqn.clone())));
+        }
+        Ok(mounted_vaults::one_per_name(visible, account)
+            .into_iter()
+            .map(|(key, iqn)| OnVault {
+                name: key.name,
+                free_bytes: mount::free_bytes(&iqn).ok().flatten(),
             })
-        })
-        .into_iter()
-        .map(|name| OnVault {
-            name: name.clone(),
-            free_bytes: mount::free_bytes(&server::iqn(name)).ok().flatten(),
-        })
-        .collect()
+            .collect())
     }
 
     /// Service stop or shutdown: the keys go even if unmounting fails, since the process is ending anyway.
     fn off_all(&self) {
-        let mounted = std::mem::take(&mut *self.mounted());
-        for (name, Mounted { server, .. }) in mounted {
-            if let Err(e) = mount::detach(&server::iqn(&name), Some(server.port())) {
+        self.mounted.stop();
+        let attachments = self.attachments();
+        for key in self.mounted.read(|key, _| key.clone()) {
+            let Some(Mounted { server, .. }) = self.mounted.remove(&key) else {
+                continue;
+            };
+            let name = &key.name;
+            if let Err(e) = attachments.detach(server.iqn(), server.port()) {
                 self.log(&format!("off {name} at stop: detach: {e}"));
             }
             if let Err(e) = server.stop() {
@@ -363,6 +397,16 @@ impl Host {
     }
 }
 
+/// Opens a vault file for as long as the vault is on. Others may read it, for a backup, but not write, rename or
+/// delete it, so Windows refuses a second `on` of the same file, under whatever name or account.
+fn open_vault_file(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)
+}
+
 /// Opens `path` with `options` under the client's token. Access denied means no; other failures are errors.
 fn can_open_as_client(client: &Client, path: &Path, options: &OpenOptions) -> io::Result<bool> {
     let _as_client = client.impersonate_client()?;
@@ -371,30 +415,6 @@ fn can_open_as_client(client: &Client, path: &Path, options: &OpenOptions) -> io
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(false),
         Err(e) => Err(e),
     }
-}
-
-/// The pipe client's user SID. Used only to set the DACL of the client's own vault volume, never to
-/// authorize: a reused pid could at worst mis-set the caller's own vault.
-fn client_sid(client: &Client) -> Result<String, Error> {
-    let sid = storage::process_owner_sid(client.client_process_id()?)?;
-    ipc::validate_sid(&sid).map_err(Error::other)?;
-    Ok(sid)
-}
-
-/// `off` may detach a vault that is not on (stale cleanup) or one the caller owns.
-fn may_turn_off<T>(on: Option<&T>, owns: impl FnOnce(&T) -> io::Result<bool>) -> io::Result<bool> {
-    on.map_or(Ok(true), owns)
-}
-
-/// The names of the vaults the caller owns.
-fn owned_names<T>(
-    on: &BTreeMap<String, T>,
-    mut owns: impl FnMut(&str, &T) -> bool,
-) -> Vec<&String> {
-    on.iter()
-        .filter(|(name, vault)| owns(name, vault))
-        .map(|(name, _)| name)
-        .collect()
 }
 
 fn not_on(name: &str) -> String {
@@ -433,26 +453,18 @@ fn finish_off<T>(
 mod tests {
     use super::*;
 
-    const QUERYEX: &str = "
-SERVICE_NAME: rsvault
-        TYPE               : 10  WIN32_OWN_PROCESS
-        STATE              : 4  RUNNING
-                                (STOPPABLE, NOT_PAUSABLE, ACCEPTS_SHUTDOWN)
-        WIN32_EXIT_CODE    : 0  (0x0)
-        SERVICE_EXIT_CODE  : 0  (0x0)
-        CHECKPOINT         : 0x0
-        WAIT_HINT          : 0x0
-        PID                : 7412
-        FLAGS              :
-";
-
     #[test]
-    fn reads_sc_fields() {
-        assert_eq!(sc_field(QUERYEX, "STATE"), Some(4));
-        assert_eq!(sc_field(QUERYEX, "PID"), Some(7412));
-        assert_eq!(sc_field(QUERYEX, "FLAGS"), None);
-        assert_eq!(sc_field(QUERYEX, "SERVICE_NAME"), None);
-        assert_eq!(sc_field("", "PID"), None);
+    fn rt_07_one_file_is_opened_once() {
+        let path =
+            std::env::temp_dir().join(format!("rsvault-test-{}-opened-once", std::process::id()));
+        std::fs::write(&path, b"x").unwrap();
+        let first = open_vault_file(&path).unwrap();
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        let second = open_vault_file(&path).unwrap_err();
+        assert_eq!(second.raw_os_error(), Some(ERROR_SHARING_VIOLATION));
+        drop(first);
+        open_vault_file(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
     }
 
     fn detach_failure() -> io::Result<()> {
@@ -486,22 +498,6 @@ SERVICE_NAME: rsvault
     fn off_on_a_vault_that_is_on_says_off() {
         let reply = finish_off("a", Ok(()), Some(()), |()| Ok(())).unwrap();
         assert_eq!(reply, "a is off");
-    }
-
-    #[test]
-    fn off_detaches_only_a_vault_the_caller_owns_or_one_that_is_not_on() {
-        assert!(may_turn_off(Some(&"mine"), |_| Ok(true)).unwrap());
-        assert!(!may_turn_off(Some(&"theirs"), |_| Ok(false)).unwrap());
-        assert!(may_turn_off(None::<&()>, |_| unreachable!()).unwrap());
-        may_turn_off(Some(&"gone"), |_| Err(other("volume gone"))).unwrap_err();
-    }
-
-    #[test]
-    fn status_lists_only_owned_vaults() {
-        let on: BTreeMap<String, bool> = [("a", true), ("b", false), ("c", true)]
-            .map(|(name, mine)| (name.to_owned(), mine))
-            .into();
-        assert_eq!(owned_names(&on, |_, mine| *mine), ["a", "c"]);
     }
 
     #[test]

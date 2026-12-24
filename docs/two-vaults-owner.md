@@ -9,7 +9,7 @@ both are off.
 - The MSI installed and the `rsvault` service running (`docs/msi-install-owner.md`). Your account must be in the
   `rsvault Users` group and signed in again since it was added. The script uses `C:\Program Files\rsvault\rsvault.exe`.
 - A normal PowerShell window, not elevated.
-- Ports 3260-3269 free (no vault on).
+- No vault on (the script stops if one is).
 - One UAC prompt at the end: `Get-IscsiTargetPortal` needs admin, so the portal check runs in an elevated helper.
 
 ## Run

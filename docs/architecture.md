@@ -126,7 +126,8 @@ interrupted fill never leaves a file that unlocks.
 
 A wrong password and a tampered header give one error, because both mean the tag did not verify. Checks that need no
 password (magic, version, tags) run first with their own errors. The Argon2id costs are read before the header can be
-authenticated, so unlock first bounds them: memory at most 4 GiB, passes and lanes at most 64.
+authenticated, so unlock first bounds them: at most 256 MiB, 3 passes and
+4 lanes, which is what every release has written. The service runs one key derivation at a time.
 
 The master key and the expanded AES schedules sit in page-aligned slots locked into RAM, so they are not paged out.
 On drop they are zeroised in place, then unlocked. If locking fails, unlock fails.
@@ -142,7 +143,8 @@ undetected. Disk encryption tools make the same trade-off. Only the header is au
 the tweak.*
 
 1. NTFS turns Explorer's file read into block reads on the vault's disk.
-2. The Microsoft initiator sends a SCSI `READ(10)` or `READ(16)` to 127.0.0.1 on the vault's port (3260 to 3269).
+2. The Microsoft initiator sends a SCSI `READ(10)` or `READ(16)` to 127.0.0.1 on the vault's port, a free one that
+   Windows picked.
 3. A connection thread in the service range-checks it and asks the vault device for the blocks.
 4. The device maps LBA `n` to file offset `1048576 + n * 512`, reads the ciphertext through the open handle and
    decrypts it with AES-256-XTS, tweak `n`.
@@ -161,12 +163,15 @@ volume.*
 2. It sends nothing unless the pipe's server process is the rsvault service, so a squatter gets no password.
 3. The service impersonates the client and opens a marker file that the `rsvault Users` group and the installing
    user can read: the access test.
-4. Still as the client, it opens the vault file and checks and holds the mount folder, and records the client's SID.
-5. It binds the first free port from 3260 to 3269 before running Argon2id, so a busy port fails cheaply, then
-   unlocks the vault, draws a fresh CHAP secret and starts the target.
+4. It looks up the client's account by process id and lets Windows confirm it: the client's token must open a pipe
+   made for that account alone. If the account has a vault of this name on, it stops here. As the client, it opens the
+   vault file, which nobody else may then write, and checks and holds the mount folder.
+5. It unlocks the vault without holding a lock that others need, binds a free loopback port, draws a target name and
+   a CHAP secret at random and starts the target.
 6. Over WMI it starts the iSCSI service, turns off volume auto-mount for the duration, adds the portal and connects
    with one-way CHAP, not persistent, so Windows does not store the secret.
-7. It waits up to 10 seconds for the disk; on the first `on` it creates an MBR, one partition and NTFS.
+7. It waits up to 10 seconds for the disk; on the first `on` it creates an MBR, one partition and NTFS,
+   closes the root, reconnects the disk and removes whatever another account put there meanwhile.
 8. It sets the volume root's access list to owner, SYSTEM and Administrators, reads it back, and only then adds the
    folder or drive letter.
 9. The CLI opens the folder in Explorer.
@@ -198,8 +203,8 @@ Access control is layered; most layers were added after a review showed the earl
 
 *Five checks stand between a local account and another user's plaintext.*
 
-1. **Pipe access list.** SYSTEM full control, the `rsvault Users` group and the installing user read and write,
-   nobody else. The MSI's elevated install step creates the group and adds the installing user to it.
+1. **Pipe access list.** SYSTEM full control, the `rsvault Users` group and the installing user may connect, read
+   and write but not serve the pipe, nobody else. The MSI's elevated install step creates the group and adds the installing user to it.
 2. **Marker file.** A file the service opens as the client, readable by the group and the installing user (besides
    SYSTEM and Administrators): the kernel rechecks access.
 3. **Per-owner check.** `off` and `status` act only on vaults whose volume root the caller can open.
@@ -243,7 +248,7 @@ the per-`on` secret.*
 The defects that mattered:
 
 - **RT-01, critical: the data plane had no authentication.** The target accepted `AuthMethod=None`. Any local
-  process could connect to 127.0.0.1:3260-3269, log in with any initiator name, and issue `READ(10)`: the reply was
+  process could connect to the vault's loopback port, log in with any initiator name, and issue `READ(10)`: the reply was
   the decrypted volume. An elevated run confirmed that an account outside the group read another user's vault. The
   fix is the CHAP layer above. A hidden debug command that served any file without encryption or authentication was
   removed with it.
@@ -253,14 +258,16 @@ The defects that mattered:
   checked by reading it back.
 - **RT-07, high: membership was treated as ownership.** The service kept one table of vaults that are on for all
   users and acted on `off` by name, so any member could turn off another member's vault, possibly mid-write. The
-  fix is the per-owner check.
-- **RT-09, medium, open: the first `on` has a window.** Between formatting and setting the root access list, a
-  local user who is watching for new volumes can create a folder with its own protected access list. It keeps that
-  access afterwards. Closing it needs a design change; it is documented.
-- **RT-04, medium, open: the KDF cost is read before the header is authenticated.** A header edited to the maximum
-  costs makes the next unlock use up to 4 GiB and a lot of CPU, while other requests wait.
+  fix is the per-owner check. The table is now kept per account, so two members can use one name.
+- **RT-09, medium: the first `on` has a window.** Between formatting and setting the root access list, a local user
+  who is watching for new volumes can create a folder with its own protected access list, and kept that access
+  afterwards. The window is still there, but nothing from it survives: the disk is reconnected, which ends open
+  handles, and the volume is emptied before the owner gets it. The partition table reaches the vault file only then.
+- **RT-04, medium: the KDF cost is read before the header is authenticated.** A header edited to the maximum costs
+  made the next unlock use up to 4 GiB and a lot of CPU, while other requests waited. The limits are now the costs in
+  use, and unlocking holds up nobody else's requests.
 - **Lower items** (a squattable fixed port range, helpers started by bare name, an owner SID taken from a process id,
-  a pipe members can make busy, an unbounded log) are listed as known limitations.
+  a pipe members could serve, an unbounded log that everyone could read) are fixed as well.
 
 ## Lessons
 
@@ -278,8 +285,8 @@ The defects that mattered:
   LBA 0, but the vault disk starts with an MBR, so a successful attack was reported as SAFE. Another case matched
   `READ ` inside `DENIED-READ `. Running every case against the unfixed build too, where it must say VULNERABLE, is
   what gives a SAFE result its meaning.
-- **Order matters.** Bind the port before Argon2id, write the headers after the fill, drop the keys even when the
-  unmount fails. Each came from a review finding and costs a few lines.
+- **Order matters.** Write the headers after the fill, drop the keys even when the
+  unmount fails. Both came from a review finding and cost a few lines.
 
 ## Performance
 

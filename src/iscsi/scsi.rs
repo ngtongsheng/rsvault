@@ -19,7 +19,7 @@ const DESIGNATOR_SCSI_NAME_OF_TARGET: u8 = 0x28;
 /// How the LUN names itself in VPD pages 0x80 and 0x83, so Windows tells one vault's disk from another's.
 #[derive(Clone, Copy, Debug)]
 pub struct Identity<'a> {
-    /// ASCII unit serial number; the vault name.
+    /// ASCII unit serial number. Every local account can read it.
     pub serial: &'a str,
     pub iqn: &'a str,
 }

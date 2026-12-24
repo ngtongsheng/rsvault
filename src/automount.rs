@@ -2,12 +2,11 @@
 //! drive letter and the shell's "format the disk" prompt before rsvault formats it itself.
 
 use std::io;
-use std::os::windows::process::CommandExt;
-use std::process::Command;
+
+use crate::hidden_process;
 
 const KEY: &str = r"HKLM\SYSTEM\CurrentControlSet\Services\mountmgr";
 const VALUE: &str = "NoAutoMount";
-const NO_WINDOW: u32 = 0x0800_0000;
 
 pub struct AutomountGuard {
     previous: Option<u32>,
@@ -37,9 +36,8 @@ impl Drop for AutomountGuard {
 }
 
 fn reg(args: &[&str]) -> io::Result<std::process::Output> {
-    Command::new("reg.exe")
+    hidden_process::command(hidden_process::REG)?
         .args(args)
-        .creation_flags(NO_WINDOW)
         .output()
 }
 

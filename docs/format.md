@@ -94,8 +94,8 @@ tag. A flip anywhere from byte 25 on gives the same error as a wrong password.
 A wrong password and a tampered header give the same error: the tag does not verify. A password change would only
 rewrap the master key, with no re-encryption of data; rsvault has no password change today.
 
-Before running Argon2id, unlock rejects parameters outside m_cost <= 4 GiB, 1 <= t_cost <= 64,
-1 <= p_cost <= 64 so a crafted header cannot make unlock allocate or spin without bound.
+Before running Argon2id, unlock rejects parameters outside m_cost <= 256 MiB, 1 <= t_cost <= 3,
+1 <= p_cost <= 4 (the costs every release has written) so a crafted header cannot make unlock allocate or spin without bound.
 
 ## Data
 

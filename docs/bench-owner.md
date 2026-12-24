@@ -9,7 +9,7 @@ copy in a plain temp folder, and compares the SHA-256 of the file read back. Res
   `rsvault Users` group and signed in again since it was added. The script uses `C:\Program Files\rsvault\rsvault.exe`,
   so the numbers are for the installed build, not the working tree.
 - A normal PowerShell window, not elevated.
-- Port 3260 free (the script stops if it is in use; turn off any vault that is on), 30 GiB free on the temp drive.
+- No vault on (the script stops if one is), 30 GiB free on the temp drive.
 - Heavy disk users (downloads, games, sync) closed, so runs compare.
 
 ## Run

@@ -97,8 +97,9 @@ try {
     [Security.Principal.WindowsBuiltInRole]::Administrator)
   if ($admin) { throw 'this shell is elevated; open a normal PowerShell window' }
   Assert-InstalledService
-  if (Get-NetTCPConnection -LocalPort 3260 -State Listen -ErrorAction SilentlyContinue) {
-    throw 'port 3260 is in use; turn off any vault that is on, then run again'
+  # The service listens only while a vault is on.
+  if (Get-NetTCPConnection -State Listen -OwningProcess (Get-CimInstance Win32_Service -Filter "Name='rsvault'").ProcessId -ErrorAction SilentlyContinue) {
+    throw 'a vault is on; turn it off, then run again'
   }
   foreach ($path in $work, $mount) {
     if (Test-Path -LiteralPath $path) { throw "$path exists from an earlier run; see Cleanup in docs/bench-owner.md" }

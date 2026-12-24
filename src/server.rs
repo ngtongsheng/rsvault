@@ -1,47 +1,28 @@
 //! Serves one unlocked vault over iSCSI on 127.0.0.1 inside the service, until `off` stops it. Each vault on
 //! has its own portal port.
 
-use std::fs::File;
 use std::io;
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::ops::RangeInclusive;
+use std::net::{Ipv4Addr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use crate::block::BlockDevice;
+use crate::held_sector::HeldSector;
 use crate::iscsi;
 use crate::iscsi::chap::Chap;
-use crate::vault::{self, EncryptedDevice};
+use crate::vault::EncryptedDevice;
 use zeroize::Zeroizing;
 
-use crate::Error;
+/// Every target name of ours starts with this, those of earlier versions too.
+pub const IQN_PREFIX: &str = "iqn.2026-12.local.rsvault:";
 
-/// Portal ports for vaults that are on, one each: up to 10 vaults on at once.
-const VAULT_PORTS: RangeInclusive<u16> = 3260..=3269;
-
-/// Binds the first port in `ports` that is free. A port in use, or one Windows reserves, is skipped.
-fn bind_free_port(ports: RangeInclusive<u16>) -> io::Result<TcpListener> {
-    let count = ports.len();
-    for port in ports {
-        match iscsi::bind_loopback(port) {
-            Ok(listener) => return Ok(listener),
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied
-                ) => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Err(io::Error::new(
-        io::ErrorKind::AddrInUse,
-        format!("{count} vaults are on; turn one off first"),
-    ))
-}
-
-pub fn iqn(name: &str) -> String {
-    format!("iqn.2026-12.local.rsvault:{name}")
+/// Names one `on` in the target name and the disk serial number. Every local account can read both, so they must not
+/// tell the vault's name.
+fn new_target_id() -> io::Result<String> {
+    let mut random = [0u8; 8];
+    getrandom::fill(&mut random).map_err(|e| io::Error::other(format!("target name: {e}")))?;
+    Ok(format!("{:016x}", u64::from_le_bytes(random)))
 }
 
 /// 64 symbols, so each random byte's low 6 bits pick one with no bias.
@@ -67,10 +48,10 @@ fn new_chap(iqn: &str) -> io::Result<Chap> {
 
 /// The unlocked vault, shared by the target's connections and `stop`, which takes it away.
 #[derive(Clone)]
-struct SharedVault(Arc<Mutex<Option<EncryptedDevice>>>);
+struct SharedVault(Arc<Mutex<Option<HeldSector<EncryptedDevice>>>>);
 
 impl SharedVault {
-    fn device(&self) -> MutexGuard<'_, Option<EncryptedDevice>> {
+    fn device(&self) -> MutexGuard<'_, Option<HeldSector<EncryptedDevice>>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -105,43 +86,58 @@ impl BlockDevice for SharedVault {
 
 pub struct VaultServer {
     vault: SharedVault,
+    iqn: String,
     port: u16,
     chap: Chap,
-    primary_header_damaged: bool,
     stop: Arc<AtomicBool>,
     target: JoinHandle<io::Result<()>>,
 }
 
 impl VaultServer {
-    /// Unlocks the vault in `file` (opened by the caller as the client) and serves it as `name` on the first
-    /// free portal port; the password is not kept.
-    pub fn start(name: &str, file: File, password: &[u8]) -> Result<Self, Error> {
-        // Bind first: a busy port fails before Argon2 runs. A failed unlock drops the listener.
-        let listener = bind_free_port(VAULT_PORTS)?;
+    /// Serves an unlocked vault under a fresh target name, on a loopback port that Windows picks: any account could hold
+    /// a fixed one.
+    pub fn start(device: EncryptedDevice) -> io::Result<Self> {
+        let listener = iscsi::bind_loopback(0)?;
         let port = listener.local_addr()?.port();
-        let device = vault::unlock(file, password)?;
-        let primary_header_damaged = device.primary_header_damaged();
-        let vault = SharedVault(Arc::new(Mutex::new(Some(device))));
+        let vault = SharedVault(Arc::new(Mutex::new(Some(HeldSector::new(device)))));
         let stop = Arc::new(AtomicBool::new(false));
-        let chap = new_chap(&iqn(name))?;
+        let serial = new_target_id()?;
+        let iqn = format!("{IQN_PREFIX}{serial}");
+        let chap = new_chap(&iqn)?;
         let target = thread::spawn({
-            let (vault, stop, iqn, serial, chap) = (
-                vault.clone(),
-                Arc::clone(&stop),
-                iqn(name),
-                name.to_owned(),
-                chap.clone(),
-            );
+            let (vault, stop, iqn, chap) =
+                (vault.clone(), Arc::clone(&stop), iqn.clone(), chap.clone());
             move || iscsi::serve_until(listener, &iqn, &serial, vault, chap, &stop)
         });
         Ok(Self {
             vault,
+            iqn,
             port,
             chap,
-            primary_header_damaged,
             stop,
             target,
         })
+    }
+
+    pub fn iqn(&self) -> &str {
+        &self.iqn
+    }
+
+    /// Keeps sector 0 out of the vault file until [`VaultServer::commit_sector_0`].
+    pub fn hold_sector_0(&self) -> io::Result<()> {
+        self.vault
+            .device()
+            .as_mut()
+            .ok_or_else(vault_is_off)?
+            .hold()
+    }
+
+    pub fn commit_sector_0(&self) -> io::Result<()> {
+        self.vault
+            .device()
+            .as_mut()
+            .ok_or_else(vault_is_off)?
+            .commit()
     }
 
     /// The portal port this vault is served on.
@@ -152,11 +148,6 @@ impl VaultServer {
     /// The credential the initiator must log in with.
     pub fn chap(&self) -> &Chap {
         &self.chap
-    }
-
-    /// The vault opened from its backup header; the primary is damaged and was left as it is.
-    pub fn primary_header_damaged(&self) -> bool {
-        self.primary_header_damaged
     }
 
     /// Flushes and drops the device, which zeroises its keys, then closes the portal so the port is free
@@ -182,15 +173,90 @@ impl VaultServer {
 mod tests {
     use super::*;
 
+    use crate::block::BLOCK_SIZE;
+    use crate::vault::{self, Fill, KdfParams};
+    use std::fs::{self, OpenOptions};
+    use std::path::{Path, PathBuf};
+
+    const PASSWORD: &[u8] = b"dummy password";
+
+    fn new_vault(name: &str) -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("rsvault-test-{}-{name}.rsv", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let kdf = KdfParams {
+            m_cost_kib: 64,
+            t_cost: 1,
+            p_cost: 1,
+        };
+        vault::create(&path, PASSWORD, 64, kdf, Fill::Random).unwrap();
+        path
+    }
+
+    fn unlock(path: &Path) -> EncryptedDevice {
+        let file = OpenOptions::new().read(true).write(true).open(path);
+        vault::unlock(file.unwrap(), PASSWORD).unwrap()
+    }
+
     #[test]
-    fn port_choice_skips_a_busy_port() {
-        let first = *VAULT_PORTS.start();
-        // Holds the first port if it is free; if the machine already uses it, it is busy either way.
-        let _held = iscsi::bind_loopback(first);
-        let listener = bind_free_port(VAULT_PORTS).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        assert!(VAULT_PORTS.contains(&port));
-        assert_ne!(port, first);
+    fn rt_02_the_port_is_not_one_of_the_old_ten() {
+        let path = new_vault("port");
+        let server = VaultServer::start(unlock(&path)).unwrap();
+        assert!(!(3260..=3269).contains(&server.port()));
+        TcpStream::connect((Ipv4Addr::LOCALHOST, server.port())).unwrap();
+        server.stop().unwrap();
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn rt_14_target_and_serial_do_not_hold_the_vault_name() {
+        let path = new_vault("holiday-photos");
+        let server = VaultServer::start(unlock(&path)).unwrap();
+        let id = server.iqn().strip_prefix(IQN_PREFIX).unwrap().to_owned();
+        server.stop().unwrap();
+        assert_eq!(id.len(), 16);
+        assert!(id.bytes().all(|b| b.is_ascii_hexdigit()), "{id}");
+
+        let again = VaultServer::start(unlock(&path)).unwrap();
+        assert_ne!(again.iqn(), format!("{IQN_PREFIX}{id}"));
+        again.stop().unwrap();
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn rt_09_sector_0_reaches_the_file_only_when_committed() {
+        const TABLE: [u8; BLOCK_SIZE] = [0x55; BLOCK_SIZE];
+        const NEXT: [u8; BLOCK_SIZE] = [0xaa; BLOCK_SIZE];
+        let path = new_vault("sector-0");
+        let two_sectors = [TABLE, NEXT].concat();
+        let sectors_in_file = || {
+            let mut sectors = vec![0; 2 * BLOCK_SIZE];
+            unlock(&path).read_blocks(0, &mut sectors).unwrap();
+            sectors
+        };
+
+        // Not committed, as after a crash: the initiator saw the sector, the file never did.
+        let server = VaultServer::start(unlock(&path)).unwrap();
+        server.hold_sector_0().unwrap();
+        let mut disk = server.vault.clone();
+        disk.write_blocks(0, &two_sectors).unwrap();
+        disk.flush().unwrap();
+        let mut seen = vec![0; 2 * BLOCK_SIZE];
+        disk.read_blocks(0, &mut seen).unwrap();
+        assert_eq!(seen, two_sectors);
+        server.stop().unwrap();
+        assert_eq!(sectors_in_file(), [[0; BLOCK_SIZE], NEXT].concat());
+
+        let server = VaultServer::start(unlock(&path)).unwrap();
+        server.hold_sector_0().unwrap();
+        server.vault.clone().write_blocks(0, &TABLE).unwrap();
+        server.commit_sector_0().unwrap();
+        assert_eq!(sectors_in_file(), two_sectors);
+        // From then on writes go straight through.
+        server.vault.clone().write_blocks(0, &NEXT).unwrap();
+        assert_eq!(sectors_in_file()[..BLOCK_SIZE], NEXT);
+        server.stop().unwrap();
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -201,13 +267,5 @@ mod tests {
         assert_eq!(first.secret.len(), SECRET_LEN);
         assert!(first.secret.bytes().all(|b| SECRET_ALPHABET.contains(&b)));
         assert_ne!(*first.secret, *second.secret);
-    }
-
-    #[test]
-    fn all_ports_busy_says_how_many_are_on() {
-        let held = iscsi::bind_loopback(0).unwrap();
-        let port = held.local_addr().unwrap().port();
-        let error = bind_free_port(port..=port).unwrap_err();
-        assert_eq!(error.to_string(), "1 vaults are on; turn one off first");
     }
 }

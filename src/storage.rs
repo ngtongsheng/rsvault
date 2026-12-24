@@ -49,6 +49,13 @@ pub struct Session {
     #[serde(rename = "__Path")]
     path: String,
     session_identifier: String,
+    target_node_address: Option<String>,
+}
+
+impl Session {
+    pub fn target(&self) -> Option<&str> {
+        self.target_node_address.as_deref()
+    }
 }
 
 #[derive(Deserialize)]
@@ -92,6 +99,12 @@ struct Service {
     #[serde(rename = "__Path")]
     path: String,
     state: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename = "Win32_Service", rename_all = "PascalCase")]
+struct ServiceProcess {
+    process_id: u32,
 }
 
 /// The out-parameters every method here has; the others (`ExtendedStatus`, created objects) are not read.
@@ -282,6 +295,22 @@ pub fn start_iscsi_service() -> io::Result<()> {
     }
 }
 
+/// The process id of the running service `name`; `None` if it is not installed or not running.
+pub fn service_process_id(name: &str) -> io::Result<Option<u32>> {
+    let wmi = connect(CIMV2_NAMESPACE)?;
+    let services: Vec<ServiceProcess> = query(
+        &wmi,
+        &format!(
+            "SELECT ProcessId FROM Win32_Service WHERE Name = {}",
+            quote_and_escape_wql_str(name)
+        ),
+    )?;
+    Ok(services
+        .first()
+        .map(|service| service.process_id)
+        .filter(|&pid| pid != 0))
+}
+
 /// The user SID that owns process `pid` (`Win32_Process.GetOwnerSid`).
 pub fn process_owner_sid(pid: u32) -> io::Result<String> {
     const CLASS: &str = "Win32_Process";
@@ -381,6 +410,11 @@ impl Storage {
             "SELECT * FROM MSFT_iSCSISession WHERE TargetNodeAddress = {}",
             quote_and_escape_wql_str(iqn)
         ))
+    }
+
+    /// Every session of the initiator, other programs' included.
+    pub fn sessions(&self) -> io::Result<Vec<Session>> {
+        query(&self.wmi, "SELECT * FROM MSFT_iSCSISession")
     }
 
     pub fn connect_target(&self, iqn: &str, port: u16, chap: &Chap) -> io::Result<()> {
@@ -567,6 +601,14 @@ mod tests {
         let sid = process_owner_sid(std::process::id()).unwrap();
         crate::ipc::validate_sid(&sid).unwrap();
         assert!(sid.starts_with("S-1-5-"), "{sid}");
+    }
+
+    /// The event log service runs on every Windows; no service has the other name.
+    #[test]
+    fn k_pid_reads_the_process_id_of_a_running_service() {
+        let pid = service_process_id("EventLog").unwrap().unwrap();
+        assert_ne!(pid, 0);
+        assert_eq!(service_process_id("rsvault-test-none").unwrap(), None);
     }
 
     /// Read-only: an unknown IQN has no session.

@@ -5,12 +5,14 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
-use std::process::{self, Command};
+use std::path::Path;
+use std::process;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-const SYSTEM: &str = "S-1-5-18";
-const ADMINISTRATORS: &str = "S-1-5-32-544";
+use crate::hidden_process;
+
+pub const SYSTEM: &str = "S-1-5-18";
+pub const ADMINISTRATORS: &str = "S-1-5-32-544";
 
 /// SDDL aliases for SIDs a volume root may hold.
 const ALIASES: [(&str, &str); 12] = [
@@ -62,14 +64,11 @@ fn restrict_args(owner: &str, foreign: &[String]) -> Vec<String> {
     args
 }
 
-fn icacls_exe() -> io::Result<PathBuf> {
-    let root = std::env::var_os("SystemRoot")
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "SystemRoot is not set"))?;
-    Ok(PathBuf::from(root).join(r"System32\icacls.exe"))
-}
-
 fn icacls(path: &Path, args: &[String]) -> io::Result<()> {
-    let out = Command::new(icacls_exe()?).arg(path).args(args).output()?;
+    let out = hidden_process::command(hidden_process::ICACLS)?
+        .arg(path)
+        .args(args)
+        .output()?;
     if out.status.success() {
         Ok(())
     } else {
@@ -85,7 +84,7 @@ fn icacls(path: &Path, args: &[String]) -> io::Result<()> {
 
 /// The SDDL of `path`'s security descriptor, as `icacls /save` writes it. The scratch file lives next to the
 /// executable, which for the service is the admin-only install folder.
-fn read_sddl(path: &Path) -> io::Result<String> {
+pub fn read_sddl(path: &Path) -> io::Result<String> {
     let n = SCRATCH.fetch_add(1, Ordering::Relaxed);
     let scratch =
         std::env::current_exe()?.with_file_name(format!("volume-acl-{}-{n}.tmp", process::id()));

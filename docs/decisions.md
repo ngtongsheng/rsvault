@@ -93,6 +93,7 @@ until the mount finishes, and WMI replaced the PowerShell storage cmdlets (`src/
 ## 2026-12-16 · up to ten vaults on at once
 The first version always used port 3260, so only one vault could be on. Each vault now binds the first free port in
 3260-3269 and sets the INQUIRY serial to the vault name, so up to ten vaults can be on at once.
+Superseded: Windows picks the port, the serial is random and the limit is per account; see "service gaps closed" below.
 
 ## 2026-12-23 · installer adds PATH and grants the installing user directly
 So that installing is the whole setup, the MSI adds the install folder to the system `PATH` and names the installing
@@ -149,3 +150,16 @@ going back keeps what was typed. Rejected: one long dialog.
 The size is a whole number plus `MB`, `GB` or `TB`, at least 8 MB. They are the units the command line calls `M`, `G` and
 `T`, so `1 GB` in the window is `--size 1G` (1024 MB), and the size shown on a vault's box is the number that was typed.
 Rejected: decimal units, which would make the window and the command line disagree; free text such as `64M`.
+
+## 2026-12-24 · service gaps closed after the second review
+What changed in behaviour with the batch A fixes (record and reasons per finding in `docs/redteam.md`):
+- Vaults that are on belong to (account, name). Two accounts can use one name, and the limit of ten is per account.
+- The service opens a vault file with read sharing only: while a vault is on, nobody else can write, rename or delete it.
+- Each vault gets a free loopback port and a random target name and disk serial number. The NTFS label is still the name.
+- Argon2id costs above 256 MiB, 3 passes or 4 lanes are refused. No release wrote more; raising the default raises them.
+- An account turns on one vault at a time. Requests of others wait only while a disk is attached or detached.
+- Group members can connect to the pipe but not serve it, so a portable `rsvault.exe` of v0.3.0 or older cannot reach
+  a newer service. The MSI replaces both sides together.
+- The first `on` connects the disk twice and empties the volume in between. Rejected: taking ownership of what is found and
+  repairing its access list, because the path can be swapped for a link while SYSTEM works on it.
+- The log and the list of portals are in `service\` in the install folder, for SYSTEM and Administrators only.

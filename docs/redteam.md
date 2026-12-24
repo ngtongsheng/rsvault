@@ -96,7 +96,7 @@ be reachable off this machine"; the pipe check stops another user squatting the 
 - Suggested fix: this is the standard XTS limitation; if the product implies tamper protection, document that it
   provides confidentiality, not integrity, for the data area (authenticated storage would need a different layout).
 - PoC: `tests/redteam.rs::rt_03_data_area_detects_tampering`. Status: accepted (by design: XTS gives confidentiality,
-  not integrity; see Security notes). The test stays ignored. **proven**.
+  not integrity; see Security notes). Fixed in the second review, design 9 of batch A. **proven**.
 
 ### RT-04 Unauthenticated KDF cost parameters allow an unlock-time resource blow-up
 - Severity: **medium** (A3: CPU/memory DoS on unlock; needs the unlikely precondition of header write access).
@@ -261,9 +261,9 @@ variants. Case files were parsed with the PowerShell parser (0 errors each); non
   what format creates (fail closed otherwise), and take the volume offline and online (or dismount it) to drop
   handles opened in the window. Better still, close the window: keep the disk offline to users until the DACL is
   set, e.g. format and restrict through a path only SYSTEM can open.
-- PoC: `tests/redteam.rs::rt_09_restrict_leaves_no_foreign_grant_below_the_root`. Status: accepted (debt,
+- PoC: now `fresh_volume::tests::rt_09_nothing_planted_survives` in `src/fresh_volume.rs`. Status then: accepted (debt,
   `docs/debt.md`): needs a race on the first `on` of a new vault; the fix needs a design change (close the window
-  between format and `restrict`). The test stays ignored. **proven** (mechanism), race **by code reading**.
+  between format and `restrict`). Fixed in the second review, design 9 of batch A. **proven** (mechanism), race **by code reading**.
 
 ### RT-10 The vault volume is granted to the pipe client's pid owner, not to the client's token
 - Severity: **low** (A1: a mismatch grants someone else full control of the caller's vault; no attacker-driven
@@ -400,7 +400,7 @@ The attacker reported five. Three match known items and keep the old number.
   (`iqn` in `src/server.rs`). Added in triage: the disk's serial number is the vault name too (`VaultServer::start`), and Windows
   shows disk serial numbers to accounts without administrator rights (checked with `Get-Disk`).
 - Evidence: **by code reading**; `tests/loopback.rs::discovery_session_lists_the_loopback_target` uses the same path.
-- Status: open.
+- Status: fixed; see design 7 of batch A.
 
 ### RT-15 The winget manifests are tied to one old version
 - Severity: **low** (packaging; no attacker gains anything from it).
@@ -459,7 +459,9 @@ vault can confirm; each has a case, and the code must fail closed and say which 
 
 ### Batch A, in this order
 
-**1. RT-05 and K-pid: no helper by bare name.** Status: open.
+**1. RT-05 and K-pid: no helper by bare name.** Status: fixed.
+- Fixed: every helper is started by its path below `%SystemRoot%`, and WMI gives the service's process id.
+  `rt_05_helpers_are_absolute_paths_that_exist`, `k_pid_reads_the_process_id_of_a_running_service`.
 - Root cause: `Command::new("reg.exe")` and similar leave the choice of program to a search. For the service that search starts in
   the install folder. For the portable exe it starts in the folder the exe was unpacked to, before the password is sent.
 - Design: `hidden_process` gets one function that builds a path below `%SystemRoot%` and fails if the variable is missing. `automount`
@@ -470,7 +472,9 @@ vault can confirm; each has a case, and the code must fail closed and say which 
 - Tests: `hidden_process::tests::rt_05_helpers_are_absolute_paths_that_exist`,
   `storage::tests::k_pid_reads_the_process_id_of_a_running_service` (a Windows service that always runs, not rsvault). No case.
 
-**2. K-log: a private log with a size limit.** Status: open.
+**2. K-log: a private log with a size limit.** Status: fixed.
+- Fixed: as designed. `k_log_rolls_once_and_stays_under_the_limit` and the Sandbox install test, which reads the access list
+  back as an administrator and is refused as a standard user.
 - Root cause: the log is a plain file in the install folder, which every account can read, and nothing limits it.
 - Design: `setup.ps1` creates the folder `service` in the install folder with the access list
   `D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`, sets it again on every install and repair, and deletes the old `service.log`. Uninstall
@@ -482,7 +486,9 @@ vault can confirm; each has a case, and the code must fail closed and say which 
 - Tests: `service_log::tests::k_log_rolls_once_and_stays_under_the_limit`, `k_log_escapes_and_cuts_a_line`,
   `k_log_writes_nothing_without_its_folder`. The access list is read back in the Sandbox install test. No case.
 
-**3. K-pipe: members connect but cannot serve.** Status: open.
+**3. K-pipe: members connect but cannot serve.** Status: fixed.
+- Fixed: as designed. `k_pipe_a_member_cannot_create_an_instance`, `k_pipe_a_silent_client_is_dropped_at_the_deadline`.
+  The attacker in `RT-07-cross-member-off.ps1` now asks for the same rights, as .NET's default is refused.
 - Root cause: the pipe grants `GRGW`, and generic write on a pipe includes `FILE_CREATE_PIPE_INSTANCE` (0x4), because `interprocess`
   clients ask for generic write.
 - Design: grant the group and the installing user `0x12018b`: generic read, `FILE_WRITE_DATA` and `FILE_WRITE_ATTRIBUTES`. The client opens the pipe
@@ -500,7 +506,11 @@ vault can confirm; each has a case, and the code must fail closed and say which 
   `carries_a_request` listener runs as the test user, and accepting creates the next instance: give that test's own descriptor an
   extra full-access entry and test the shipped one by its text. No case; the smoke test covers a real member.
 
-**4. RT-10: prove whose account it is.** Status: open.
+**4. RT-10: prove whose account it is.** Status: fixed.
+- Fixed: as designed, for `on`, `off` and `status`. `rt_10_the_clients_own_account_is_confirmed`,
+  `rt_10_another_account_is_refused`.
+- Checked in the Sandbox install test: the service as LocalSystem confirmed both an administrator and a standard user. If Windows ever
+  refuses the probe, the request fails with "cannot confirm which account is asking" and the reason.
 - Root cause: `client_sid` asks who owns a process id, and that process may no longer be the client. No crate in `Cargo.lock` reads a token's
   account safely: `interprocess` gives only the process id, and `windows` is `unsafe` to call.
 - Design: use the id from WMI as a claim and let Windows check it. The service creates a pipe with a random name, first
@@ -511,7 +521,9 @@ vault can confirm; each has a case, and the code must fail closed and say which 
 - Tests: `client_account::tests::rt_10_the_clients_own_account_is_confirmed`, `rt_10_another_account_is_refused`, both through a real pipe
   client. No case; the smoke test shows that a real member passes.
 
-**5. RT-07 residual: vaults belong to an account.** Status: open. Needs 4.
+**5. RT-07 residual: vaults belong to an account.** Status: fixed. Needs 4.
+- Fixed: as designed. The name is reserved before the files are opened, so a vault that is on still answers "already on".
+  `rt_07_two_accounts_may_use_one_name`, `rt_07_off_with_several_matches_prefers_the_callers`, `rt_07_one_file_is_opened_once`.
 - Root cause: `mounted` is keyed by name alone.
 - Design: key it by (account id, name). `on` conflicts only with the caller's own entry, so another account's name is neither blocked
   nor revealed. `off` and `status` keep the present test, an impersonated open of the volume root. `off` looks at every entry with
@@ -524,7 +536,8 @@ vault can confirm; each has a case, and the code must fail closed and say which 
   `service::tests::rt_07_one_file_is_opened_once`. Case: `RT-07-same-name.ps1`, two members turn on vaults of the same name, and each
   sees and turns off only their own.
 
-**6. RT-04: bounded work, outside the lock.** Status: open. Needs 5.
+**6. RT-04: bounded work, outside the lock.** Status: fixed. Needs 5.
+- Fixed: as designed. `rt_04_unlock_refuses_costs_above_what_any_release_wrote` and the five unit tests below.
 - Root cause: the header may ask for 4 GiB, 64 passes and 64 lanes, and `Host::on` holds the only lock while it runs.
 - Costs ever written: 256 MiB, 3 passes, 4 lanes. `KdfParams::default()` is the same in every tag from v0.1.0 to v0.3.0,
   `create` has no option to change it, and only tests use other values, all lower.
@@ -547,7 +560,9 @@ vault can confirm; each has a case, and the code must fail closed and say which 
   `vault::crypto::tests::rt_04_the_default_cost_is_within_the_caps`, `mounted_vaults::tests::rt_04_a_second_on_of_one_vault_is_refused`,
   `rt_04_a_failed_on_frees_its_reservation`, `rt_04_the_table_is_free_while_a_vault_unlocks`. No case; the smoke test covers `on` and `off`.
 
-**7. RT-14: opaque names on the wire.** Status: open. Needs 5, which stores the target name with the entry.
+**7. RT-14: opaque names on the wire.** Status: fixed. Needs 5, which stores the target name with the entry.
+- Fixed: as designed. A clean-up that fails before an attach is logged and does not stop it.
+  `rt_14_target_and_serial_do_not_hold_the_vault_name`, `rt_14_only_unknown_sessions_of_ours_are_stale`.
 - Root cause: the vault name doubles as the target name and the disk serial number.
 - Design: each `on` draws 64 random bits, written as 16 hex digits. The target name is `iqn.2026-12.local.rsvault:<id>` and the serial
   number is `<id>`. Two accounts with one vault name then also have two targets, which 5 needs.
@@ -564,7 +579,10 @@ vault can confirm; each has a case, and the code must fail closed and say which 
 - `RT-01-iscsi-data-plane.ps1` assumes the old name and ports. It must find the listeners with `Get-NetTCPConnection` and the target
   name through discovery, or it can only report `ERROR`.
 
-**8. RT-02: a port chosen by Windows.** Status: open. Needs 2 for the folder and 7 for the clean-up.
+**8. RT-02: a port chosen by Windows.** Status: fixed. Needs 2 for the folder and 7 for the clean-up.
+- Fixed: as designed, but listed portals that no vault uses are removed before every attach, not only the first.
+  `rt_02_the_port_is_not_one_of_the_old_ten`, `rt_02_the_limit_counts_one_account`,
+  `rt_02_ports_survive_a_restart_until_removed`.
 - Root cause: ten known ports, first come, first served.
 - Design: bind port 0 and pass the result on. `storage.rs` already takes the port as a number in `New`, `Connect`, `Update` and
   `Remove`. The limit of ten becomes ten per account, counted in the table with reservations, with the same message, so one member
@@ -572,14 +590,29 @@ vault can confirm; each has a case, and the code must fail closed and say which 
 - Windows remembers a portal until it is removed. Ten fixed ports bounded what a crash left behind; free ports do not. So the
   service writes each port to `service\portals` before it adds the portal and takes it out after removing it. Before the first
   attach of a run it removes the 127.0.0.1 portals listed there, and no others, as another program may own them.
-- Assumed: the Microsoft initiator accepts a portal in the dynamic port range.
+- Assumed: the Microsoft initiator accepts a portal in the dynamic port range. The Sandbox install test supports it: `on` gets as far as
+  v0.3.0 does there, past the portal and the login, and stops at the disk, which a Sandbox never shows.
 - Files: `src/server.rs`, `src/service.rs`, `src/mount.rs`, a new `src/portal_list.rs`, `scripts/bench.ps1` and `scripts/two-vaults.ps1` (port
   checks), `docs/architecture.md`.
 - Tests: `server::tests::rt_02_the_port_is_not_one_of_the_old_ten`, `mounted_vaults::tests::rt_02_the_limit_counts_one_account`,
   `portal_list::tests::rt_02_ports_survive_a_restart_until_removed`. Case: `RT-02-ports-held.ps1`, an outsider holds 3260-3269 while a
   member turns a vault on.
 
-**9. RT-09: a new vault is emptied before it is handed over.** Status: open. Do this last.
+**9. RT-09: a new vault is emptied before it is handed over.** Status: fixed. Do this last.
+- Fixed, with steps 4 and 5 replaced. `rt_09_nothing_planted_survives`, `rt_09_a_link_is_deleted_not_followed`,
+  `rt_09_a_foreign_entry_that_stays_is_refused`, `rt_09_sector_0_reaches_the_file_only_when_committed`.
+- Why step 4 is gone: the outsider can still reach a planted folder by its path after the reconnect, so while SYSTEM ran
+  `icacls /setowner` on an item they could swap it for a link and have SYSTEM change another file.
+- Why step 5 is different: its assumption is wrong. In a Sandbox, on a real new volume, Windows itself lets `Authenticated Users`
+  add files in `System Volume Information\ClientRecoveryPasswordRotation`; the check would have refused every new vault.
+- Instead, `System Volume Information` is only read: a link, or an item owned by anyone but SYSTEM, Administrators, a Windows
+  service account or the vault's owner, refuses the `on` with its path. Only an owner, or someone the owner's list lets, can change a list,
+  so what Windows made there is as Windows left it.
+- Sector 0 is held from the moment Windows reports the disk as RAW, not from a look at its signature.
+- Checked in a Sandbox with this code run as SYSTEM on a virtual disk, not over iSCSI: planted folders were removed, an open handle was
+  dead after the reconnect, a file planted in the Windows folder and a folder that shuts SYSTEM out were refused, and the owner could write.
+- Assumed: over iSCSI, reconnecting to the running target brings the disk back formatted. If not, the first `on` says "the new volume is
+  gone after reconnecting". Reading owners needs `powershell.exe` as SYSTEM; if it cannot run, the first `on` says "cannot check who owns".
 - What others can reach: from the end of the format until `restrict`, any account can open the volume by its GUID path and create
   files in it. There is no drive letter, as automount is off during attach, and no folder yet. The raw device is closed to
   standard accounts (checked in the first review).

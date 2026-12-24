@@ -114,7 +114,6 @@ fn rt_12_silent_connections_do_not_lock_out_the_initiator() {
 /// how much work an unlock does. Every release wrote 256 MiB, 3 passes and 4 lanes. Secure behaviour: a header that asks
 /// for more is refused before Argon2 runs. The vault itself uses tiny costs, so the first two cases stay cheap.
 #[test]
-#[ignore = "RT-04 open"]
 fn rt_04_unlock_refuses_costs_above_what_any_release_wrote() {
     const PASSWORD: &[u8] = b"dummy password";
     const T_COST_AT: usize = 17;

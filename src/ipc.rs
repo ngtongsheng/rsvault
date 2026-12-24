@@ -5,11 +5,14 @@
 //! sends a password, so another user cannot squat the pipe name and collect passwords.
 
 use std::fmt;
-use std::io::{self, BufRead, BufReader, Write};
+use std::fs::OpenOptions;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::OwnedHandle;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
-use interprocess::ConnectWaitMode;
 use interprocess::os::windows::named_pipe::{DuplexPipeStream, pipe_mode};
 use interprocess::os::windows::security_descriptor::SecurityDescriptor;
 use serde::de::DeserializeOwned;
@@ -26,6 +29,22 @@ pub const PIPE: &str = r"\\.\pipe\rsvault";
 const MAX_MESSAGE: usize = 64 << 10;
 const MAX_PASSWORD: usize = 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const CONNECT_STEP: Duration = Duration::from_millis(20);
+/// How long a client may take to send its request; a silent one holds a thread until then.
+pub const REQUEST_TIME: Duration = Duration::from_secs(10);
+const REQUEST_STEP: Duration = Duration::from_millis(5);
+
+/// What a member may do with the pipe, in SDDL: generic read, `FILE_WRITE_DATA` and `FILE_WRITE_ATTRIBUTES`. Generic
+/// write would include `FILE_CREATE_PIPE_INSTANCE`, with which a member could serve other members' clients.
+pub const MEMBER_ACCESS: &str = "0x12018b";
+/// The same rights as an access mask to open the pipe with: `GENERIC_READ`, `FILE_WRITE_DATA`,
+/// `FILE_WRITE_ATTRIBUTES`.
+const CLIENT_ACCESS: u32 = 0x8000_0000 | 0x0002 | 0x0100;
+const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
+const ERROR_PIPE_BUSY: i32 = 231;
+
+/// Either end of the pipe.
+pub type Client = DuplexPipeStream<pipe_mode::Bytes>;
 
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
@@ -169,21 +188,81 @@ fn validate_user_sid(sid: &str) -> Result<(), String> {
     }
 }
 
-/// Protected DACL: SYSTEM full control, the `rsvault Users` group read/write (which on a pipe includes
-/// creating instances), the installing user, if given, the same as the group, nobody else.
+/// Protected DACL: SYSTEM full control, the `rsvault Users` group [`MEMBER_ACCESS`], the installing user, if given, the
+/// same as the group, nobody else.
 pub fn pipe_sddl(group_sid: &str, user_sid: Option<&str>) -> Result<String, String> {
     validate_sid(group_sid)?;
-    let mut sddl = format!("D:P(A;;GA;;;SY)(A;;GRGW;;;{group_sid})");
+    let mut sddl = format!("D:P(A;;GA;;;SY)(A;;{MEMBER_ACCESS};;;{group_sid})");
     if let Some(user_sid) = user_sid {
         validate_user_sid(user_sid)?;
-        sddl.push_str(&format!("(A;;GRGW;;;{user_sid})"));
+        sddl.push_str(&format!("(A;;{MEMBER_ACCESS};;;{user_sid})"));
     }
     Ok(sddl)
 }
 
 pub fn pipe_security(group_sid: &str, user_sid: Option<&str>) -> io::Result<SecurityDescriptor> {
-    let sddl = pipe_sddl(group_sid, user_sid).map_err(io::Error::other)?;
+    security(&pipe_sddl(group_sid, user_sid).map_err(io::Error::other)?)
+}
+
+pub fn security(sddl: &str) -> io::Result<SecurityDescriptor> {
     SecurityDescriptor::deserialize(&U16CString::from_str(sddl).map_err(io::Error::other)?)
+}
+
+/// Opens the pipe with no more than the rights a member has. The crate's own client asks for generic write, which the
+/// service refuses.
+fn connect(path: &str) -> io::Result<Client> {
+    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    loop {
+        // The crate drives the handle with overlapped calls.
+        let opened = OpenOptions::new()
+            .access_mode(CLIENT_ACCESS)
+            .custom_flags(FILE_FLAG_OVERLAPPED)
+            .open(path);
+        match opened {
+            Ok(pipe) => return Client::try_from(OwnedHandle::from(pipe)).map_err(io::Error::from),
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && Instant::now() < deadline => {
+                thread::sleep(CONNECT_STEP);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Reads a pipe in nonblocking mode, where 0 bytes means that nothing has arrived yet, until the deadline.
+struct ReadBefore<'a> {
+    client: &'a Client,
+    deadline: Instant,
+}
+
+impl Read for ReadBefore<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let mut client = self.client;
+        loop {
+            match client.read(buf) {
+                Ok(0) => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                done => return done,
+            }
+            if Instant::now() >= self.deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "no complete request in time",
+                ));
+            }
+            thread::sleep(REQUEST_STEP);
+        }
+    }
+}
+
+/// Service side: reads one request, giving up after `time`. The stream is back in blocking mode when this succeeds.
+pub fn read_request(client: &Client, time: Duration) -> io::Result<Request> {
+    client.set_nonblocking(true)?;
+    let request = decode(BufReader::new(ReadBefore {
+        client,
+        deadline: Instant::now() + time,
+    }));
+    client.set_nonblocking(false)?;
+    request
 }
 
 /// CLI side: sends one request to the installed service and returns its reply.
@@ -197,11 +276,7 @@ pub fn request(request: &Request) -> Result<Response, Error> {
             format!("cannot reach the rsvault service: {e}"),
         )
     };
-    let stream = DuplexPipeStream::<pipe_mode::Bytes>::connect_by_path_with_wait_mode(
-        PIPE,
-        ConnectWaitMode::Timeout(CONNECT_TIMEOUT),
-    )
-    .map_err(unreachable)?;
+    let stream = connect(PIPE).map_err(unreachable)?;
     let server_pid = stream.server_process_id()?;
     if server_pid != service_pid {
         return Err(Error::new(
@@ -227,15 +302,16 @@ pub fn request(request: &Request) -> Result<Response, Error> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+    use interprocess::os::windows::named_pipe::{PipeListener, PipeListenerOptions};
 
     const APP_DIR: &str = r"C:\Users\test\AppData\Roaming\rsvault";
     const GROUP_SID: &str = "S-1-5-21-1-2-3-1001";
     const USER_SID: &str = "S-1-5-21-1-2-3-1002";
 
     /// The testing user's SID from `whoami /user /fo csv /nh`: `"host\user","S-1-5-21-..."`.
-    fn current_user_sid() -> Result<String, String> {
+    pub fn current_user_sid() -> Result<String, String> {
         let out = std::process::Command::new("whoami")
             .args(["/user", "/fo", "csv", "/nh"])
             .output()
@@ -397,37 +473,88 @@ mod tests {
         assert!(shown.contains("AppData"), "{shown}");
     }
 
+    fn listen(
+        case: &str,
+        sddl: &str,
+    ) -> (String, PipeListener<pipe_mode::Bytes, pipe_mode::Bytes>) {
+        let path = format!(r"\\.\pipe\rsvault-test-{case}-{}", std::process::id());
+        let listener = PipeListenerOptions::new()
+            .path(path.as_str())
+            .security_descriptor(Some(security(sddl).unwrap()))
+            .create_duplex::<pipe_mode::Bytes>()
+            .unwrap();
+        (path, listener)
+    }
+
+    /// The test user serves the pipe as well, and accepting creates the next instance, which a member may not.
+    fn and_serve(sddl: &str) -> String {
+        format!("{sddl}(A;;GA;;;{})", current_user_sid().unwrap())
+    }
+
+    /// The client's and the service's end of a pipe over which the client has sent `request`, already read.
+    pub fn connected_client(case: &str, request: &Request) -> (Client, Client) {
+        let (path, listener) = listen(case, &and_serve("D:P"));
+        let accepting = thread::spawn(move || listener.accept().unwrap());
+        let client_end = connect(&path).unwrap();
+        (&client_end).write_all(&encode(request).unwrap()).unwrap();
+        let server_end = accepting.join().unwrap();
+        assert_eq!(read_request(&server_end, REQUEST_TIME).unwrap(), *request);
+        (client_end, server_end)
+    }
+
     /// Windows accepts the DACL and a client of the allowed group gets through it.
     #[test]
     fn pipe_with_the_group_dacl_carries_a_request() {
         let sid = current_user_sid().unwrap();
-        carries_a_request("group", pipe_security(&sid, None).unwrap());
+        carries_a_request("group", &pipe_sddl(&sid, None).unwrap());
     }
 
     /// The installing user gets through without being in the group.
     #[test]
     fn pipe_with_the_user_dacl_carries_a_request() {
         let sid = current_user_sid().unwrap();
-        carries_a_request("user", pipe_security(GROUP_SID, Some(&sid)).unwrap());
+        carries_a_request("user", &pipe_sddl(GROUP_SID, Some(&sid)).unwrap());
     }
 
-    fn carries_a_request(case: &str, security: SecurityDescriptor) {
-        use interprocess::os::windows::named_pipe::PipeListenerOptions;
-        let path = format!(r"\\.\pipe\rsvault-test-{case}-{}", std::process::id());
-        let listener = PipeListenerOptions::new()
-            .path(path.as_str())
-            .security_descriptor(Some(security))
-            .create_duplex::<pipe_mode::Bytes>()
-            .unwrap();
+    /// The test user is a plain member here: the first instance needs no right, every further one does.
+    #[test]
+    fn k_pipe_a_member_cannot_create_an_instance() {
+        let sddl = pipe_sddl(&current_user_sid().unwrap(), None).unwrap();
+        let (path, listener) = listen("instance", &sddl);
+        let generic_write = Client::connect_by_path(path.as_str()).unwrap_err();
+        assert_eq!(generic_write.kind(), io::ErrorKind::PermissionDenied);
+        // The member's own client gets in; accepting it then has to create the next instance.
+        let _client = connect(&path).unwrap();
+        let second = listener.accept().unwrap_err();
+        assert_eq!(second.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn k_pipe_a_silent_client_is_dropped_at_the_deadline() {
+        const TIME: Duration = Duration::from_millis(300);
+        let (path, listener) = listen("silent", &and_serve("D:P"));
+        let accepting = thread::spawn(move || listener.accept().unwrap());
+        let client = connect(&path).unwrap();
+        let server_end = accepting.join().unwrap();
+        // Half a request does not extend the time either.
+        (&client).write_all(b"{\"op\":").unwrap();
+        let started = Instant::now();
+        let error = read_request(&server_end, TIME).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() >= TIME && started.elapsed() < REQUEST_TIME);
+    }
+
+    fn carries_a_request(case: &str, sddl: &str) {
+        let (path, listener) = listen(case, &and_serve(sddl));
         let server = std::thread::spawn(move || {
             let stream = listener.accept().unwrap();
-            let request: Request = decode(BufReader::new(&stream)).unwrap();
+            let request = read_request(&stream, REQUEST_TIME).unwrap();
             (&stream)
                 .write_all(&encode(&Response::Done(format!("{request:?}"))).unwrap())
                 .unwrap();
             stream.flush().unwrap();
         });
-        let client = DuplexPipeStream::<pipe_mode::Bytes>::connect_by_path(path.as_str()).unwrap();
+        let client = connect(&path).unwrap();
         (&client)
             .write_all(&encode(&on("a", "dummy")).unwrap())
             .unwrap();
@@ -452,10 +579,9 @@ mod tests {
             .unwrap()
             .serialize(DACL_SECURITY_INFORMATION, |s| s.to_string_lossy())
             .unwrap();
-        // Windows keeps the two rights in its canonical order: `GWGR`, not `GRGW`.
         assert_eq!(
             sddl,
-            format!("D:P(A;;GA;;;SY)(A;;GWGR;;;{GROUP_SID})"),
+            format!("D:P(A;;GA;;;SY)(A;;{MEMBER_ACCESS};;;{GROUP_SID})"),
             "unexpected canonical DACL: {sddl}"
         );
     }
@@ -464,7 +590,7 @@ mod tests {
     fn sddl_admits_only_system_and_the_group() {
         assert_eq!(
             pipe_sddl(GROUP_SID, None).unwrap(),
-            format!("D:P(A;;GA;;;SY)(A;;GRGW;;;{GROUP_SID})")
+            format!("D:P(A;;GA;;;SY)(A;;0x12018b;;;{GROUP_SID})")
         );
         assert!(
             pipe_sddl("S-1-5-21)(A;;GA;;;WD", None)
@@ -477,13 +603,13 @@ mod tests {
     fn sddl_gives_the_installing_user_the_rights_of_the_group() {
         assert_eq!(
             pipe_sddl(GROUP_SID, Some(USER_SID)).unwrap(),
-            format!("D:P(A;;GA;;;SY)(A;;GRGW;;;{GROUP_SID})(A;;GRGW;;;{USER_SID})")
+            format!("D:P(A;;GA;;;SY)(A;;0x12018b;;;{GROUP_SID})(A;;0x12018b;;;{USER_SID})")
         );
         let entra = "S-1-12-1-1-2-3-4";
         assert!(
             pipe_sddl(GROUP_SID, Some(entra))
                 .unwrap()
-                .ends_with(&format!("(A;;GRGW;;;{entra})"))
+                .ends_with(&format!("(A;;0x12018b;;;{entra})"))
         );
     }
 

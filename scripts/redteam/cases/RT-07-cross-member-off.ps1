@@ -45,7 +45,9 @@ try {
 
     # Attack as the other member: raw requests to the pipe, no vault of its own registered.
     $attack = @'
-$pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'rsvault', [System.IO.Pipes.PipeDirection]::InOut)
+# The rights the pipe grants a member. PipeDirection::InOut would ask for generic write, which is refused.
+$pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'rsvault', [System.IO.Pipes.PipeAccessRights]0x12018b,
+    [System.IO.Pipes.PipeOptions]::None, [System.Security.Principal.TokenImpersonationLevel]::Impersonation, [System.IO.HandleInheritability]::None)
 try { $pipe.Connect(5000) } catch { 'CONNECT-FAIL'; exit }
 $req = '__REQUEST__' + "`n"
 $bytes = [System.Text.Encoding]::UTF8.GetBytes($req)

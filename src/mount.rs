@@ -8,10 +8,10 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use std::thread;
 use std::time::Duration;
 
-use crate::iscsi::chap::Chap;
-
+use crate::fresh_volume;
 use crate::registry::VaultEntry;
-use crate::storage::{self, Disk, PARTITION_STYLE_RAW, Partition, Storage};
+use crate::server::{IQN_PREFIX, VaultServer};
+use crate::storage::{Disk, PARTITION_STYLE_RAW, Partition, Storage};
 use crate::volume_acl;
 use crate::{Error, ErrorKind};
 
@@ -285,67 +285,115 @@ fn format_disk(storage: &Storage, disk: &Disk, label: &str) -> io::Result<()> {
     storage.format_ntfs(&volume, label)
 }
 
-/// Connects the initiator to `iqn` with `chap`, formats the disk NTFS on first use, restricts the volume root
-/// to `owner` (a validated SID), SYSTEM and Administrators, and mounts it at `mount_point`. Returns the volume
-/// GUID path.
-pub fn attach(
-    iqn: &str,
-    port: u16,
-    chap: &Chap,
-    label: &str,
-    mount_point: &MountPoint,
-    owner: &str,
-) -> io::Result<PathBuf> {
-    let access = mount_point.access_path();
-    storage::start_iscsi_service()?;
-    let storage = Storage::connect()?;
-    let _automount = crate::automount::AutomountGuard::disable()?;
+/// Connects the initiator to `server` and returns the disk, online and writable.
+fn connect_disk(storage: &Storage, server: &VaultServer) -> io::Result<Disk> {
+    let (iqn, port) = (server.iqn(), server.port());
     // Each vault on has its own portal port; only this vault's portal is touched.
     match storage.portal(port)? {
         Some(portal) => storage.refresh_portal(&portal, port)?,
         None => storage.add_portal(port)?,
     }
     if storage.session(iqn)?.is_none() {
-        storage.connect_target(iqn, port, chap)?;
+        storage.connect_target(iqn, port, server.chap())?;
     }
-    let disk = wait_for_disk(&storage, iqn)?;
+    let disk = wait_for_disk(storage, iqn)?;
     if disk.is_offline {
         storage.online(&disk)?;
     }
     if disk.is_read_only {
         storage.make_writable(&disk)?;
     }
-    if disk.partition_style == PARTITION_STYLE_RAW {
-        format_disk(&storage, &disk, label)?;
-    }
-    let partition = ifs_partition(&storage, &disk)?;
-    let want = access.display();
+    Ok(disk)
+}
+
+/// The disk's NTFS partition and its volume GUID path, with the volume root closed to all but `owner` (a validated
+/// SID), SYSTEM and Administrators.
+fn closed_volume(
+    storage: &Storage,
+    disk: &Disk,
+    want: &str,
+    owner: &str,
+) -> io::Result<(Partition, PathBuf)> {
+    let partition = ifs_partition(storage, disk)?;
     let paths = partition.access_paths();
     // Windows may automount a drive letter; keep only the access path that was asked for.
-    for stray in stray_drive_letters(paths, &want) {
+    for stray in stray_drive_letters(paths, want) {
         storage.remove_access_path(&partition, stray)?;
     }
-    let volume = volume_guid_path(paths).ok_or_else(|| {
+    let volume = volume_guid_path(paths).map(PathBuf::from).ok_or_else(|| {
         io::Error::other(format!(
             "disk {}: the partition has no volume path",
             disk.number
         ))
     })?;
-    // Before the folder or drive path exists: a fresh format lets every local user read the volume, and the
-    // volume GUID path is already reachable by all of them, so the first `on` still has a short window.
-    volume_acl::restrict(Path::new(volume), owner)?;
-    if !paths.iter().any(|path| path.eq_ignore_ascii_case(&want)) {
+    volume_acl::restrict(&volume, owner)?;
+    Ok((partition, volume))
+}
+
+/// Formats a new vault's disk and returns it reconnected, with nothing on it that another account left there.
+///
+/// Until `closed_volume` every local account can open the new volume by its GUID path, and a handle opened then keeps
+/// its rights. Reconnecting takes the disk away and every such handle with it; what was planted is removed after that.
+/// The partition table reaches the vault file last, so a vault that did not get this far is formatted again.
+fn format_new_vault(
+    storage: &Storage,
+    server: &VaultServer,
+    disk: &Disk,
+    label: &str,
+    want: &str,
+    owner: &str,
+) -> io::Result<Disk> {
+    server.hold_sector_0()?;
+    format_disk(storage, disk, label)?;
+    closed_volume(storage, disk, want, owner)?;
+    detach(server.iqn(), Some(server.port()))?;
+    let disk = connect_disk(storage, server)?;
+    if disk.partition_style == PARTITION_STYLE_RAW {
+        return Err(io::Error::other(format!(
+            "disk {}: the new volume is gone after reconnecting",
+            disk.number
+        )));
+    }
+    let (_, volume) = closed_volume(storage, &disk, want, owner)?;
+    fresh_volume::empty(&volume, owner)?;
+    server.commit_sector_0()?;
+    Ok(disk)
+}
+
+/// Connects the initiator to `server`, formats the disk NTFS on first use, restricts the volume root to `owner` (a
+/// validated SID), SYSTEM and Administrators, and mounts it at `mount_point`. Returns the volume GUID path. The
+/// initiator service must be running.
+pub fn attach(
+    server: &VaultServer,
+    label: &str,
+    mount_point: &MountPoint,
+    owner: &str,
+) -> io::Result<PathBuf> {
+    let access = mount_point.access_path();
+    let want = access.display();
+    let storage = Storage::connect()?;
+    let _automount = crate::automount::AutomountGuard::disable()?;
+    let mut disk = connect_disk(&storage, server)?;
+    if disk.partition_style == PARTITION_STYLE_RAW {
+        disk = format_new_vault(&storage, server, &disk, label, &want, owner)?;
+    }
+    // Before the folder or drive path exists.
+    let (partition, volume) = closed_volume(&storage, &disk, &want, owner)?;
+    let mounted = partition
+        .access_paths()
+        .iter()
+        .any(|path| path.eq_ignore_ascii_case(&want));
+    if !mounted {
         if let AccessPath::Drive(letter) = access {
             refuse_drive_in_use(letter)?;
         }
         storage.add_access_path(&partition, &want)?;
     }
-    Ok(PathBuf::from(volume))
+    Ok(volume)
 }
 
 /// Removes every access path, takes the disk offline and disconnects, then removes the portal on `port`.
-/// Skips what is not there. `None` (a vault this service is not serving) leaves every portal alone, since
-/// the port it had is not known.
+/// Skips what is not there. `None` leaves every portal alone.
 pub fn detach(iqn: &str, port: Option<u16>) -> io::Result<()> {
     let storage = Storage::connect()?;
     if let Some(session) = storage.session(iqn)? {
@@ -363,12 +411,45 @@ pub fn detach(iqn: &str, port: Option<u16>) -> io::Result<()> {
         storage.disconnect(iqn, &session)?;
     }
     // Only once this vault's session is gone, and only its own port: other vaults keep their portals.
-    if let Some(port) = port
-        && let Some(portal) = storage.portal(port)?
-    {
-        storage.remove_portal(&portal, port)?;
+    match port {
+        Some(port) => remove_portal(port),
+        None => Ok(()),
     }
-    Ok(())
+}
+
+/// Removes the initiator's 127.0.0.1 portal on `port`, if it has one.
+pub fn remove_portal(port: u16) -> io::Result<()> {
+    let storage = Storage::connect()?;
+    match storage.portal(port)? {
+        Some(portal) => storage.remove_portal(&portal, port),
+        None => Ok(()),
+    }
+}
+
+/// The targets among `connected` that are ours but not in `known`: left by a crash, by a detach that failed, or by a
+/// version that named targets after vaults.
+fn stale_targets(connected: Vec<String>, known: &[String]) -> Vec<String> {
+    let mut stale: Vec<String> = connected
+        .into_iter()
+        .filter(|iqn| iqn.starts_with(IQN_PREFIX) && !known.contains(iqn))
+        .collect();
+    stale.sort();
+    stale.dedup();
+    stale
+}
+
+/// Detaches every session of ours whose target is not in `known`. Tries them all and returns the first error.
+pub fn detach_stale(known: &[String]) -> io::Result<()> {
+    let connected = Storage::connect()?
+        .sessions()?
+        .iter()
+        .filter_map(|session| session.target().map(str::to_owned))
+        .collect();
+    let mut result = Ok(());
+    for iqn in stale_targets(connected, known) {
+        result = result.and(detach(&iqn, None));
+    }
+    result
 }
 
 /// Free bytes on the vault's volume, or `None` if it is not connected.
@@ -606,6 +687,25 @@ mod tests {
         ] {
             assert!(refusal(Path::new(path)).contains("not a full path on a local drive"));
         }
+    }
+
+    #[test]
+    fn rt_14_only_unknown_sessions_of_ours_are_stale() {
+        let connected = owned(&[
+            "iqn.2026-12.local.rsvault:photos",
+            "iqn.2026-12.local.rsvault:00112233445566aa",
+            "iqn.2026-12.local.rsvault:00112233445566bb",
+            "iqn.2026-12.local.rsvault:photos",
+            "iqn.1991-05.com.microsoft:other",
+        ]);
+        let known = owned(&["iqn.2026-12.local.rsvault:00112233445566aa"]);
+        assert_eq!(
+            stale_targets(connected, &known),
+            [
+                "iqn.2026-12.local.rsvault:00112233445566bb",
+                "iqn.2026-12.local.rsvault:photos"
+            ]
+        );
     }
 
     fn owned(paths: &[&str]) -> Vec<String> {

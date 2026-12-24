@@ -1,7 +1,8 @@
 # Installs an MSI in a throwaway Windows Sandbox and passes only if msiexec exits 0, the service runs and, in the
 # same logon session, `rsvault` found on the machine PATH reaches it. A failed mount on `on` is reported, not fatal.
 # The Start menu shortcut "Vault" must open a window that is still running after 10 s, with the virtual GPU off, and
-# the uninstall must remove both.
+# the uninstall must remove both. The folder with the service's log must be closed to all but SYSTEM and Administrators,
+# hold a log once the service has turned a request down, and go with the uninstall.
 # The sandbox is a clean Windows, so it catches runtime dependencies that a developer machine hides.
 # -StandardUser launches the install and the `rsvault` steps as a new non-admin user, as a user who is not yet elevated
 # does: actions that need admin but run as the caller then fail.
@@ -80,6 +81,19 @@ $steps = @(
     Invoke-Rsvault off 'off', 'try', '--json'
 )
 
+# An admin reads the access list back; a standard user must not get in at all.
+$private = Join-Path $env:ProgramFiles 'rsvault\service'
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+$closed = if ($admin) {
+    $sections = [Security.AccessControl.AccessControlSections]::Access
+    $sddl = [IO.Directory]::GetAccessControl($private, $sections).GetSecurityDescriptorSddlForm($sections)
+    $sddl -match '^D:P(AI)?\(A;OICI;FA;;;SY\)\(A;OICI;FA;;;BA\)$' -and (Test-Path -LiteralPath "$private\service.log")
+} else {
+    try { [void][IO.Directory]::GetFileSystemEntries($private); $false } catch [UnauthorizedAccessException] { $true }
+}
+$steps += "service_folder_closed=$closed"
+$steps += "public_log=$(Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'rsvault\service.log'))"
+
 $shortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Vault.lnk'
 $gui = Join-Path $env:ProgramFiles 'rsvault\rsvault-gui.exe'
 $target = if (Test-Path -LiteralPath $shortcut) {
@@ -103,9 +117,9 @@ if (Test-Path -LiteralPath $gui) {
 
 $msiexecRemove = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/x `"$Run\package.msi`" /qn /l*v `"$Run\uninstall.log`""
 $steps += "uninstall_exit=$($msiexecRemove.ExitCode)"
-$steps += "uninstall_left=$(@($gui, $shortcut | Where-Object { Test-Path -LiteralPath $_ }) -join ' ')"
+$steps += "uninstall_left=$(@($gui, $shortcut, $private | Where-Object { Test-Path -LiteralPath $_ }) -join ' ')"
 @(
-    "launcher_admin=$(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))"
+    "launcher_admin=$admin"
     "msiexec_exit=$($msiexec.ExitCode)"
     "service=$state"
     "vcruntime140=$(Test-Path "$env:SystemRoot\System32\vcruntime140.dll")"
@@ -216,8 +230,9 @@ $mounted = $result -contains 'on_exit=0' -and $result -contains 'off_exit=0'
 $mountUnsupported = $result -contains 'on_exit=1' -and
     [bool]($result -match '^on_output=.*(MSiSCSI|iSCSI|MSFT_|WMI|no disk appeared)')
 $window = $result -contains 'shortcut_target=True' -and $result -contains 'gui=running'
+$private = $result -contains 'service_folder_closed=True' -and $result -contains 'public_log=False'
 $removed = $result -contains 'uninstall_exit=0' -and $result -contains 'uninstall_left='
-if ($installed -and $reached -and ($mounted -or $mountUnsupported) -and $window -and $removed) {
+if ($installed -and $reached -and ($mounted -or $mountUnsupported) -and $window -and $private -and $removed) {
     if ($mountUnsupported) { Write-Warning 'the sandbox could not mount the vault; on and off are not proven' }
     Write-Host 'PASS'
     exit 0

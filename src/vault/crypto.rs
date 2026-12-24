@@ -2,6 +2,7 @@
 
 use std::mem::size_of;
 use std::ptr;
+use std::sync::{Mutex, PoisonError};
 
 use aes::Aes256;
 use aes::cipher::KeyInit;
@@ -22,9 +23,15 @@ pub const NONCE_LEN: usize = 24;
 pub const TAG_LEN: usize = 16;
 pub const WRAPPED_KEY_LEN: usize = MASTER_KEY_LEN + TAG_LEN;
 
-const MAX_M_COST_KIB: u32 = 4 * 1024 * 1024;
-const MAX_T_COST: u32 = 64;
-const MAX_P_COST: u32 = 64;
+/// Unlock refuses costs above these, as whoever can write a vault file chooses them. They are what every release wrote:
+/// raise them together with [`KdfParams::default`].
+const MAX_M_COST_KIB: u32 = 256 * 1024;
+const MAX_T_COST: u32 = 3;
+const MAX_P_COST: u32 = 4;
+
+/// One key derivation at a time, so the service's memory use does not grow with the number of requests. Nothing is read
+/// from a vault file while this is held.
+static DERIVING: Mutex<()> = Mutex::new(());
 
 /// Argon2id cost parameters as stored in the header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,6 +142,7 @@ fn derive_kek(password: &[u8], salt: &[u8; SALT_LEN], kdf: KdfParams) -> Result<
     let params = Params::new(kdf.m_cost_kib, kdf.t_cost, kdf.p_cost, Some(KEK_LEN))
         .map_err(|e| VaultError::BadHeader(format!("Argon2id parameters rejected: {e}")))?;
     let mut kek = Zeroizing::new([0; KEK_LEN]);
+    let _deriving = DERIVING.lock().unwrap_or_else(PoisonError::into_inner);
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
         .hash_password_into(password, salt, kek.as_mut_slice())
         .map_err(|e| VaultError::Kdf(e.to_string()))?;
@@ -255,6 +263,15 @@ mod tests {
         assert_eq!(sector, hex(VECTOR_10_CIPHERTEXT));
         cipher.decrypt(0xff, &mut sector);
         assert_eq!(sector, plaintext);
+    }
+
+    #[test]
+    fn rt_04_the_default_cost_is_within_the_caps() {
+        let kdf = KdfParams::default();
+        assert!(kdf.m_cost_kib <= MAX_M_COST_KIB);
+        assert!(kdf.t_cost <= MAX_T_COST);
+        assert!(kdf.p_cost <= MAX_P_COST);
+        derive_kek(b"dummy", &[0; SALT_LEN], kdf).unwrap();
     }
 
     #[test]

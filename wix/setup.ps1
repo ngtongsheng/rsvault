@@ -1,7 +1,7 @@
 # Install-time tasks the MSI runs as SYSTEM (deferred custom actions):
 # install: create the rsvault Users group if absent, add the installing user, restrict allowed-user to both and grant
-# both in the service command line. Without -UserSid (a repair, or an install run as SYSTEM) only the group is granted.
-# uninstall: make sure the service and its log are gone and remove the rsvault Users group.
+# both in the service command line, and make the folder for the service's own files. Without -UserSid (a repair, or an install run as SYSTEM) only the group is granted.
+# uninstall: make sure the service and its folder are gone and remove the rsvault Users group.
 # The CA's PowerShell is 32-bit (SystemFolder is SysWOW64 in the x64 package), so use .NET SID classes and
 # net.exe instead of the 64-bit-only LocalAccounts cmdlets.
 param(
@@ -17,6 +17,7 @@ Set-StrictMode -Version Latest
 $GroupName = 'rsvault Users'
 $MarkerName = 'allowed-user'
 $ServiceName = 'rsvault'
+$PrivateFolder = Join-Path $PSScriptRoot 'service'
 $SidPattern = '^S-1-\d{1,10}(?:-\d{1,10}){1,15}$'
 $NetExe = Join-Path $env:SystemRoot 'System32\net.exe'
 
@@ -88,6 +89,7 @@ function Install-Rsvault {
         Add-InstallingUser
     }
     Set-MarkerAccess -Path $marker -GroupSid $groupSid
+    Set-PrivateFolder
     Set-ServiceCommandLine -GroupSid $groupSid
 }
 
@@ -126,6 +128,27 @@ function Set-MarkerAccess {
     [System.IO.File]::SetAccessControl($Path, $security)
 }
 
+# The log and the portal list, for SYSTEM and Administrators only. Created with its access list in one step; a folder that
+# is there already gets the same list again.
+function Set-PrivateFolder {
+    $security = New-Object System.Security.AccessControl.DirectorySecurity
+    $security.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)', [System.Security.AccessControl.AccessControlSections]::Access)
+    if (Test-Path -LiteralPath $PrivateFolder -PathType Container) {
+        [System.IO.Directory]::SetAccessControl($PrivateFolder, $security)
+    } else {
+        [void][System.IO.Directory]::CreateDirectory($PrivateFolder, $security)
+    }
+    Remove-PublicLog
+}
+
+# Up to v0.3.0 the log was in the install folder, where every account can read it.
+function Remove-PublicLog {
+    $logFile = Join-Path $PSScriptRoot 'service.log'
+    if (Test-Path -LiteralPath $logFile) {
+        Remove-Item -LiteralPath $logFile -Force
+    }
+}
+
 # Through the service manager, which starts the service from its cached configuration, not from the registry.
 function Set-ServiceCommandLine {
     param([string]$GroupSid)
@@ -150,9 +173,9 @@ function Uninstall-Rsvault {
         $sc = Join-Path $env:SystemRoot 'System32\sc.exe'
         & $sc delete $ServiceName | Out-Null
     }
-    $logFile = Join-Path $PSScriptRoot 'service.log'
-    if (Test-Path -LiteralPath $logFile) {
-        Remove-Item -LiteralPath $logFile -Force
+    Remove-PublicLog
+    if (Test-Path -LiteralPath $PrivateFolder) {
+        Remove-Item -LiteralPath $PrivateFolder -Recurse -Force
     }
     if (Get-VaultGroupSid) {
         $deleteOutput = & $NetExe localgroup $GroupName /delete 2>&1
