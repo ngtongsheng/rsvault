@@ -1,0 +1,26 @@
+# Spike: shared vault
+
+Throwaway code, not part of rsvault and never released. It exists to find out whether one vault file can be opened on both
+Windows and macOS without a third-party kernel extension, and whether other accounts can be kept out of it while it is
+open. The verdict goes to `docs/decisions.md`; the Mac version, if there is one, starts from this folder and then removes
+it.
+
+**Tool.** `src/` is its own crate that builds the vault core from the main crate's `src/vault` and `src/block.rs`,
+unchanged, on Windows and macOS. From this folder, `cargo run --release -- import <image> <vault>` puts a raw disk image
+into a new sparse vault, `export <vault> <image>` writes the disk back out, and `info <vault>` prints the sector count, the
+first MBR partition and its filesystem name. Each takes the password as the first line of stdin. Import skips all-zero
+sectors, and the spike reads a sector the vault file holds as zeros back as zeros (`SparseDisk` in `src/image.rs`). The
+released rsvault does not, so it cannot read an imported vault correctly, and any code here that serves the disk must open
+it through `SparseDisk`.
+
+**Windows disk.** `pwsh -File windows/make-exfat.ps1` starts Windows Sandbox (none may be running), has Windows partition,
+format and fill a 32 MiB disk there, and prints the temp folder that holds `windows-made.img` and the SHA-256 list
+`windows-made.sha256`. It needs no elevation on the host. Most of `pattern.bin` is zeros so that the packed vault stays
+small.
+
+**Fixture.** `fixtures/windows-made.rsv.gz` is that image imported with the dummy password `spike-dummy-password`, packed
+with `gzip -9 -n`; unpack it with `gzip -dk`. `fixtures/windows-made.sha256` lists the files inside, with paths from the
+volume root.
+
+**Checks.** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, and for the Mac side from
+Windows `cargo check --target aarch64-apple-darwin`.
