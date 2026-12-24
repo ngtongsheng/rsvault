@@ -23,6 +23,9 @@ key=$HOME/.ssh/privacy-key
 cd /
 server=
 wrong=0
+# Ends before the job is stopped from outside, which can lose its log.
+(sleep 570; echo "TOOK TOO LONG"; kill -9 $$) &
+watchdog=$!
 
 step() { printf '\n== %s\n' "$*"; }
 note() { echo "   $*"; }
@@ -108,8 +111,17 @@ turn_off() {
     limit 90 "$tool" off "$at" >"$base/off.log" 2>&1 || { echo "off FAILED: $(cat "$base/off.log")"; return 1; }
     wait "$server"
 }
+# Takes everything of an open vault away. A mount without its server would hold up every program that looks at it.
+kill_server() {
+    local mounted leftover
+    pkill -9 -f "$tool on"
+    for mounted in $(mount | awk '/shared-vault-.*\/nfs \(nfs/ { print $3 }'); do limit 20 sudo umount -f "$mounted"; done
+    for leftover in $(limit 20 hdiutil info | awk '/^image-path.*shared-vault-/ { ours = 1 } /^====/ { ours = 0 } ours && /^\/dev\/disk[0-9]*\t/ { print $1 }'); do
+        limit 30 hdiutil detach -force "$leftover" >/dev/null 2>&1
+    done
+}
 fresh() {
-    if [ -n "$server" ] && kill -0 "$server" 2>/dev/null; then turn_off || pkill -9 -f "$tool on"; fi
+    if [ -n "$server" ] && kill -0 "$server" 2>/dev/null; then turn_off || kill_server; fi
     for mounted in $(mount | awk '/by-other/ { print $3 }'); do sudo umount -f "$mounted"; done
     cp "$base/clean.rsv" "$base/vault.rsv"
     turn_on || { echo "cannot go on"; cat "$log"; exit 1; }
@@ -285,7 +297,7 @@ chmod 755 "$base"/hold.pl "$base/grab" "$base/events"
 
 # undamaged: closes the vault, opens it again and compares every file with what Windows wrote.
 undamaged() {
-    turn_off || pkill -9 -f "$tool on"
+    turn_off || kill_server
     note "$(grep refused "$log" | grep -v 'refused: false' | sort | uniq -c | tr -s ' ' | tr '\n' ';' | cut -c 1-400)"
     for mounted in $(mount | awk '/by-other/ { print $3 }'); do sudo umount -f "$mounted"; done
     turn_on && (cd "$at" && shasum -a 256 -c "$fixtures/windows-made.sha256") >"$base/sums.log" 2>&1
@@ -438,13 +450,14 @@ race() {
                 cat "$log"
                 sudo lsof 2>/dev/null | grep -E 'disk\.img|shared-vault-' | head -5
                 hdiutil info | grep -E 'image-path|^/dev'
-                pkill -9 -f "$tool on"
+                kill_server
             fi
             grep 'refused to write' "$log" | head -3
         else
             failed=$((failed + 1))
             note "on failed: $(grep -vE '^(flush|/dev/)' "$log" | tail -5 | tr '\n' ';')"
-            wait "$server"
+            kill_server
+            wait "$server" 2>/dev/null
         fi
     done
     touch "$base/stop"
@@ -477,8 +490,14 @@ for state in "${states[@]}"; do
         attack_all
     else
         [ $state = protected ] && chmod 700 "$parent"
-        race 20 grab
-        if [ $state = protected ]; then race 5 steal; else race 3 steal; fi
+        if [ $state = protected ]; then
+            race 20 grab
+            race 5 steal
+        else
+            # Fewer, as an open volume that is taken away can hold things up for a minute.
+            race 8 grab
+            race 3 steal
+        fi
         diskutil list | grep -A 4 'disk image'
     fi
 done
@@ -487,5 +506,6 @@ step "Result"
 mount | grep -E 'shared-vault|by-other|privacy'
 sudo rm -rf "$theirs"
 rm -f "$key" "$key.pub"
+kill "$watchdog"
 echo "$wrong results were not as expected"
 [ "$wrong" = 0 ]

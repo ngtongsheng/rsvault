@@ -75,7 +75,8 @@ impl WorkFolder {
 
 impl Drop for WorkFolder {
     fn drop(&mut self) {
-        if let Err(e) = remove_work_folder(&self.0) {
+        // macOS stops listing the NFS mount a little before it is gone, and the server ends when it is not listed.
+        if let Err(e) = retry(|| remove_work_folder(&self.0)) {
             eprintln!("could not remove {}: {e}", self.0.display());
         }
     }
@@ -414,8 +415,12 @@ pub fn off(folder: &Path) -> Result<(), Box<dyn Error>> {
         if server_socket_at(&mounts, &nfs).is_some() {
             run(UMOUNT, &["-f", text(&nfs)?])?;
         }
-        if let Some(disk) = disk_at(&mounts, &folder) {
-            run(HDIUTIL, &["detach", "-force", disk])?;
+        if let Some(disk) = disk_at(&mounts, &folder)
+            && let Err(e) = run(HDIUTIL, &["detach", "-force", disk])
+            // macOS detaches the disk itself once the image is gone, and may have been faster.
+            && Path::new(disk).exists()
+        {
+            return Err(e.into());
         }
         fs::remove_file(&socket)?;
         fs::remove_dir(socket.parent().ok_or("the socket has no folder")?)?;
