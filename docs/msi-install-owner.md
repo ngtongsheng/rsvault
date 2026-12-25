@@ -19,7 +19,7 @@ launch from a normal session (v0.1.3 and older fail there with error 1603, unles
   vault is 8 MiB under `%TEMP%` with isolated `APPDATA`/`USERPROFILE`; the script never touches real user vaults or
   the real registry.
 - Build the MSI if needed: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-msi.ps1` (expects
-  `target\wix\vvault-0.4.0-x86_64.msi`).
+  `target\wix\vvault-0.4.1-x86_64.msi`).
 - **rsvault installed:** the script stops while rsvault 0.3.1 is installed, as the test would remove it. Uninstall it
   first. It also stops at a `vvault` service that is not from this MSI.
 - **Second local account:** create one if you have not already: Settings > Accounts > Other users > Add account >
@@ -31,7 +31,7 @@ launch from a normal session (v0.1.3 and older fail there with error 1603, unles
 ## Run
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\msi-install-test.ps1 -Msi target\wix\vvault-0.4.0-x86_64.msi
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\msi-install-test.ps1 -Msi target\wix\vvault-0.4.1-x86_64.msi
 ```
 
 UAC prompts: MSI install, adding the second account to `vvault Users` (and removing it first if it was already a
@@ -98,7 +98,7 @@ the script attempts elevated MSI uninstall cleanup if the MSI is still installed
 it from normal PowerShell and accept UAC:
 
 ```powershell
-msiexec.exe /x target\wix\vvault-0.4.0-x86_64.msi /qn
+msiexec.exe /x target\wix\vvault-0.4.1-x86_64.msi /qn
 ```
 
 The script deletes its isolated temp root automatically; it only creates and removes paths under `%TEMP%`.
