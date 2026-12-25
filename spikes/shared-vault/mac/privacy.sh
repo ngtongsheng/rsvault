@@ -410,16 +410,6 @@ attack_all() {
         done
     done
     if [ "$state" = protected ]; then
-        # A crash ends the guard as well, and the disk stays until the owner cleans up.
-        fresh
-        cat "$at"/*.txt >/dev/null
-        pkill -9 -f "$tool on"
-        sleep 1
-        note "$(as console "diskutil unmount force $part; diskutil mount -mountPoint $theirs/mount $part" | tr '\n' ' ')"
-        try console "after a crash of the server: list elsewhere" ??? 'pattern.bin' "ls $theirs/mount"
-        try console "after a crash of the server: read elsewhere" ??? "$marker" "cat $theirs/mount/hello.txt"
-        for mounted in $(mount | awk '/by-other/ { print $3 }'); do limit 20 sudo umount -f "$mounted"; done
-        kill_server
         # The second line of defence, as if the guard had been stopped or Disk Arbitration restarted.
         for damage in "eraseVolume ExFAT STOLEN PART" "eraseDisk ExFAT STOLEN MBR DISK"; do
             fresh
@@ -439,6 +429,20 @@ attack_all() {
     [ "$(tr -d '\r' <"$at/hello.txt")" = "$marker" ] && echo mine >"$at/mine.txt" && [ "$(cat "$at/mine.txt")" = mine ] && rm "$at/mine.txt" && [ ! -e "$at/mine.txt" ] && ok=1
     judge "the OWNER reads, writes and deletes" 111 $ok ""
     turn_off
+    if [ "$state" = protected ]; then after_crash; fi
+}
+
+# A crash ends the guard as well, and the disk stays until the owner cleans up. Comes last, as commands that touch the
+# dead mount can hang.
+after_crash() {
+    fresh
+    cat "$at"/*.txt >/dev/null
+    pkill -9 -f "$tool on"
+    sleep 1
+    limit 60 as console "diskutil unmount force $part; diskutil mount -mountPoint $theirs/mount $part; ls $theirs/mount; cat $theirs/mount/hello.txt" >"$base/crash.log" 2>&1
+    judge "after a crash: mount it elsewhere, list (console)" ??? "$(grep -c pattern.bin "$base/crash.log")" "$(cat "$base/crash.log")"
+    judge "after a crash: mount it elsewhere, read (console)" ??? "$(grep -c "$marker" "$base/crash.log")" ""
+    kill_server
 }
 
 # race <rounds> <grab|steal>: the owner turns the vault on and off while the other account tries to get in.
