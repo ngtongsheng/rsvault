@@ -15,32 +15,33 @@ on() {
     echo "ON FAILED"
 }
 entry() {
+    rm -f "$base/x.img"
     pass | "$tool" export "$base/v.rsv" "$base/x.img" >/dev/null
     perl -0777 -ne 'my $n = join "", map { "$_\0" } split //, "synced.txt"; my $i = index($_, $n); print "  in the vault: ", $i < 0 ? "NO entry" : "entry at sector " . int($i / 512), "\n"; print "  volume flags ", ord(substr $_, 128 * 512 + 106, 1), "\n"' "$base/x.img"
 }
-for round in 1 2 3 4 5 6; do
-for flags in "" --plain; do
-    echo "=== round $round '$flags'"
+flags=
+for round in 1 2 3 4 5; do
+for combo in nfs both; do
+    export PROBE_NFS=1
+    unset PROBE_EXFAT
+    [ $combo = both ] && export PROBE_EXFAT=1
+    echo "=== round $round $combo"
     cp "$base/clean.rsv" "$base/v.rsv"
     on
     n=$(wc -l <"$base/log")
     echo hello >"$base/source"
     dd if="$base/source" of="$base/open/synced.txt" conv=fsync 2>/dev/null
-    echo "  now $(perl -e 'print time')"
     pkill -9 -f "$tool on"
-    tail -n +$((n + 1)) "$base/log" | grep -v getattr
-    sleep 3
-    entry
-    s=$(perl -MTime::HiRes=time -e 'print time')
-    "$tool" off "$base/open" 2>&1 | tail -1
-    perl -MTime::HiRes=time -e 'printf "  off took %d ms\n", (time - $ARGV[0]) * 1000' "$s"
-    entry
-    on
-    ls "$base/open"
-    grep -c getattr "$base/log"
-    grep -vE 'getattr|PROBE read' "$base/log" | head -40
-    grep -A 4 -B 4 "PROBE open [0-9]\{3,\}" "$base/log" | head -30
-    "$tool" off "$base/open" | tail -1
     sleep 1
+    tail -n +$((n + 1)) "$base/log" | grep write
+    entry
+    "$tool" off "$base/open" 2>&1 | tail -1
+    on
+    cat "$base/open/synced.txt"
+    grep -E 'write|hidden' "$base/log"
+    ls -a "$base/open" | grep opening
+    perl -MTime::HiRes=time -e 'my $s=time; for (1..100) { open(F, ">", "$ARGV[0]/f$_"); print F "x" x 5000; close F } printf "  100 small files: %d ms\n", (time-$s)*1000' "$base/open"
+    dd if=/dev/zero of="$base/open/big" bs=1048576 count=8 conv=fsync 2>&1 | tail -1
+    "$tool" off "$base/open" | tail -1
 done
 done

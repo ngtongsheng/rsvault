@@ -185,6 +185,9 @@ pub fn on(
         .push(MountOption::FSName("shared-vault".into()));
     // `DiskFs` decides: it lets in the services of macOS that attach the image, which fuser would not.
     config.acl = SessionACL::All;
+    if protected && std::env::var_os("PROBE_NFS").is_some() {
+        config.mount_options.push(MountOption::Sync);
+    }
     if options.watcher {
         config.mount_options.push(MountOption::AutoUnmount);
     }
@@ -355,7 +358,10 @@ fn open_protected(
         let started = Instant::now();
         let (uid, gid) = (uid.to_string(), gid.to_string());
         // An image attached by `diskutil` gets the writes of an fsync only some 0.3 s after it returned, unless `sync`.
-        let options = "nobrowse,nodev,nosuid,sync";
+        let options = match std::env::var_os("PROBE_EXFAT") {
+            Some(_) => "nobrowse,nodev,nosuid,sync",
+            None => "nobrowse,nodev,nosuid",
+        };
         let how = ["-o", options, "-u", &uid, "-g", &gid];
         run(
             MOUNT_EXFAT,
@@ -366,6 +372,7 @@ fn open_protected(
         wait_until_hidden(
             &PathBuf::from(format!("/dev/r{}", name(partition))),
             Path::new(image),
+            Path::new(folder),
         )?;
         guard.check()?;
         if disk_at(&run(MOUNT, &[])?, Path::new(folder)) != Some(disk) {
@@ -390,23 +397,21 @@ fn open_protected(
 
 /// Waits until the first sector of the partition `raw` reads as zeros. The layers between the device and the server may
 /// answer from a cache.
-fn wait_until_hidden(raw: &Path, image: &Path) -> io::Result<()> {
+///
+/// `diskutil image attach` keeps what it read until that is written. The mount writes the boot sector to mark the volume
+/// as in use, but not after a crash, when it still is so marked. A change of a file does it then.
+fn wait_until_hidden(raw: &Path, image: &Path, folder: &Path) -> io::Result<()> {
+    let started = Instant::now();
     retry(|| {
+        if started.elapsed() > Duration::from_millis(500) {
+            let stir = folder.join(".shared-vault-opening");
+            fs::File::create(&stir)?.sync_all()?;
+            fs::remove_file(&stir)?;
+        }
         // An open has the NFS client ask whether the image changed, and drop what it cached.
-        let began = Instant::now();
-        let file = fs::File::open(image)?;
-        let opened = began.elapsed().as_millis();
+        fs::File::open(image)?;
         let mut sector = [0; 512];
         fs::File::open(raw)?.read_exact(&mut sector)?;
-        let read = began.elapsed().as_millis();
-        let mut direct = [0; 512];
-        std::os::unix::fs::FileExt::read_exact_at(&file, &mut direct, 128 * 512)?;
-        eprintln!(
-            "PROBE open {opened} raw {read} direct {} raw hidden {} direct hidden {}",
-            began.elapsed().as_millis(),
-            sector == [0; 512],
-            direct == [0; 512]
-        );
         match sector == [0; 512] {
             true => Ok(()),
             false => Err(io::Error::other("the boot sector can still be read")),
