@@ -195,14 +195,24 @@ echo "plain read: $(dd if="$mnt/big.bin" of=/dev/null bs=1048576 2>&1 | tail -1)
 hdiutil detach "$(awk 'NR == 1 { print $1 }' "$work/plain.log")" >/dev/null
 no_leftovers
 
+# A full fsync, which macOS asks for where a file must survive a loss of power. A plain fsync may leave it in the disk's
+# own cache, and that is where a killed server's disk loses it.
+full_fsync() {
+    perl -MIO::Handle -e 'open(my $in, "<", $ARGV[0]) && open(my $out, ">", $ARGV[1]) or die $!; print $out <$in>; $out->flush; fcntl($out, 51, 0) or die $!' "$1" "$2"
+}
+
 # killed_vault [option]: opens a copy of the vault, writes one file through to it and kills the server.
 killed_vault() {
     cp "$work/vault.rsv" "$work/killed.rsv"
     turn_on "$work/killed.rsv" "$@"
     local before
     before=$(flushes)
-    dd if="$source/from-mac.txt" of="$mnt/synced.txt" conv=fsync 2>/dev/null
-    echo "flushes: $before before an fsync, $(flushes) after"
+    if [ "$sync" = full ]; then
+        full_fsync "$source/from-mac.txt" "$mnt/synced.txt"
+    else
+        dd if="$source/from-mac.txt" of="$mnt/synced.txt" conv=fsync 2>/dev/null
+    fi
+    echo "flushes: $before before a $sync fsync, $(flushes) after"
     disown "$server"
     kill -9 "$server"
     server=
@@ -220,6 +230,7 @@ recovered() {
     no_leftovers
 }
 
+sync=full
 step "Server killed, cleaned up at once"
 killed_vault
 try 90 "off" "$tool" off "$mnt"
@@ -244,6 +255,17 @@ try 15 "read a file" cat "$mnt/pattern.bin"
 try 15 "write a file" cp "$source/from-mac.txt" "$mnt/after-kill.txt"
 try 90 "off" "$tool" off "$mnt"
 recovered
+
+step "Server killed right after a plain fsync, only reported"
+sync=plain
+for attach in protected --plain; do
+    if [ "$attach" = protected ]; then killed_vault; else killed_vault "$attach"; fi
+    try 90 "off" "$tool" off "$mnt"
+    turn_on "$work/killed.rsv"
+    if cmp "$source/from-mac.txt" "$mnt/synced.txt"; then echo "$attach: the file is there"; else echo "$attach: the file is LOST"; fi
+    (cd "$mnt" && shasum -a 256 -c "$out/mac-written.sha256")
+    turn_off
+done
 
 # Last, and allowed to fail: macOS 27 calls hdiutil attach deprecated and names this as its replacement.
 step "Attached with diskutil instead of hdiutil"

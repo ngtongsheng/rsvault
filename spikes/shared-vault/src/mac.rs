@@ -187,8 +187,7 @@ pub fn on(
     // `DiskFs` decides: it lets in the services of macOS that attach the image, which fuser would not.
     config.acl = SessionACL::All;
     if options.attach != Attach::PlainHdiutil {
-        // `diskutil image attach` leaves writes in the cache of the NFS client, also those that an fsync waited for. They
-        // would be lost if this process died.
+        // `diskutil image attach` leaves writes in the cache of the NFS client. They would be lost if this process died.
         config.mount_options.push(MountOption::Sync);
     }
     if options.watcher {
@@ -370,7 +369,9 @@ fn open_protected(
         }
         let started = Instant::now();
         let (uid, gid) = (uid.to_string(), gid.to_string());
-        let how = ["-o", "nobrowse,nodev,nosuid", "-u", &uid, "-g", &gid];
+        // Without `sync` a file's directory entry comes later than a full fsync of the file.
+        let options = "nobrowse,nodev,nosuid,sync";
+        let how = ["-o", options, "-u", &uid, "-g", &gid];
         run(
             MOUNT_EXFAT,
             &[&how[..], &["-m", "700", partition, folder]].concat(),
@@ -411,7 +412,7 @@ fn open_protected(
 fn wait_until_hidden(raw: &Path, image: &Path, folder: &Path) -> io::Result<()> {
     let started = Instant::now();
     retry(|| {
-        if started.elapsed() > Duration::from_millis(500) {
+        if started.elapsed() > Duration::from_millis(100) {
             let stir = folder.join(".shared-vault-opening");
             fs::File::create(&stir)?.sync_all()?;
             fs::remove_file(&stir)?;
