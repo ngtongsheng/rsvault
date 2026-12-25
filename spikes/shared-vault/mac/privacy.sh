@@ -16,9 +16,11 @@ other=vaultother
 base=/Users/Shared/privacy
 theirs=/Users/Shared/by-other
 sudo rm -rf "$base" "$theirs"
-mkdir -m 755 "$base" "$base/tmp"
-# The server's own folders go here, so that nothing but their own modes closes them.
-export TMPDIR=$base/tmp/
+# The server's own folders go here, so that nothing but their own modes closes them. Not indexed, like the usual place:
+# Spotlight and Finder would keep the folders open and hold up `off`.
+temp=$base/tmp.noindex
+mkdir -m 755 "$base" "$temp"
+export TMPDIR=$temp/
 key=$HOME/.ssh/privacy-key
 cd /
 server=
@@ -119,6 +121,8 @@ kill_server() {
     for leftover in $(limit 20 hdiutil info | awk '/^image-path.*shared-vault-/ { ours = 1 } /^====/ { ours = 0 } ours && /^\/dev\/disk[0-9]*\t/ { print $1 }'); do
         limit 30 hdiutil detach -force "$leftover" >/dev/null 2>&1
     done
+    # `off` would take what is left here for the open vault.
+    rm -rf "${temp:?}"/shared-vault-* "${temp:?}"/fuser-*
 }
 fresh() {
     if [ -n "$server" ] && kill -0 "$server" 2>/dev/null; then turn_off || kill_server; fi
@@ -432,7 +436,7 @@ race() {
     local failed=0 stolen=0 holder grabber
     cp "$base/clean.rsv" "$base/vault.rsv"
     rm -f "$base/stop" "$base/times.log" "$base/offs.log"
-    sudo -n -u "$other" -H perl "$base/hold.pl" "$base/stop" "$offset" "$at/hello.txt" "$base/tmp" >"$base/hold.log" 2>&1 &
+    sudo -n -u "$other" -H perl "$base/hold.pl" "$base/stop" "$offset" "$at/hello.txt" "$temp" >"$base/hold.log" 2>&1 &
     holder=$!
     sudo -n -u "$other" -H "$base/grab" "$base/stop" "$theirs/grab" "$2" >"$base/grab.log" 2>&1 &
     grabber=$!
@@ -449,7 +453,6 @@ race() {
                 failed=$((failed + 1))
                 cat "$log"
                 sudo lsof 2>/dev/null | grep -E 'disk\.img|shared-vault-' | head -5
-                hdiutil info | grep -E 'image-path|^/dev'
                 kill_server
             fi
             grep 'refused to write' "$log" | head -3

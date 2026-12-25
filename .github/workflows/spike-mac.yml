@@ -94,3 +94,11 @@ jobs:
         run: cargo build --release --locked
       - name: Attacks from another account
         run: bash mac/privacy.sh target/release/shared-vault ${{ matrix.part }}
+
+  privacy-probe:
+    runs-on: macos-26-intel
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --locked && bash mac/probe.sh target/release/shared-vault

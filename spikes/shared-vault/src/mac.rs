@@ -177,6 +177,9 @@ pub fn on(
     config
         .mount_options
         .push(MountOption::FSName("shared-vault".into()));
+    if std::env::var_os("PROBE_NFS_SYNC").is_some() {
+        config.mount_options.push(MountOption::Sync);
+    }
     // `DiskFs` decides: it lets in the services of macOS that attach the image, which fuser would not.
     config.acl = SessionACL::All;
     if options.watcher {
@@ -325,7 +328,9 @@ fn open_protected(
         }
         let started = Instant::now();
         let (uid, gid) = (uid.to_string(), gid.to_string());
-        let how = ["-o", "nobrowse,nodev,nosuid", "-u", &uid, "-g", &gid];
+        let extra = std::env::var("PROBE_EXFAT").unwrap_or_default();
+        let options = format!("nobrowse,nodev,nosuid{extra}");
+        let how = ["-o", &options, "-u", &uid, "-g", &gid];
         run(
             MOUNT_EXFAT,
             &[&how[..], &["-m", "700", partition, folder]].concat(),
