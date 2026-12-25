@@ -198,7 +198,7 @@ no_leftovers
 # A full fsync, which macOS asks for where a file must survive a loss of power. A plain fsync may leave it in the disk's
 # own cache, and that is where a killed server's disk loses it.
 full_fsync() {
-    perl -MIO::Handle -e 'open(my $in, "<", $ARGV[0]) && open(my $out, ">", $ARGV[1]) or die $!; print $out <$in>; $out->flush; fcntl($out, 51, 0) or die $!' "$1" "$2"
+    perl -MIO::Handle -e 'open(my $in, "<", $ARGV[0]) && open(my $out, ">", $ARGV[1]) or die $!; print {$out} <$in>; $out->flush; fcntl($out, 51, 0) or die $!' "$1" "$2"
 }
 
 # killed_vault [option]: opens a copy of the vault, writes one file through to it and kills the server.
