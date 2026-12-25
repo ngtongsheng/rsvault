@@ -16,6 +16,11 @@ does; the result opens with the plain vault code.
 **Mac mount.** On macOS, `on <vault> <folder>` opens a dense vault as a folder and serves it until `off <folder>`.
 `mac/roundtrip.sh` tests it, `mac/mount-result.md` has the result.
 
+**Mac privacy.** `on` keeps other accounts out: the folder has to be in a folder of mode 0700, and `mac/mount-guard.c`, which
+`build.rs` compiles with `clang`, refuses what they ask of Disk Arbitration. This works on macOS 26 but not on 27. `on --plain`
+and `on --diskutil` leave it out, to show what it is for. `mac/privacy.sh` attacks an open vault from a second account; it creates
+that account, so run it only on a throwaway machine. `mac/privacy-result.md` has the result.
+
 **Windows disk.** `pwsh -File windows/make-exfat.ps1` starts Windows Sandbox (none may be running), has Windows partition,
 format and fill a 32 MiB disk there, and prints the temp folder that holds `windows-made.img` and the SHA-256 list
 `windows-made.sha256`. It needs no elevation on the host. Most of `pattern.bin` is zeros so that the packed vault stays
