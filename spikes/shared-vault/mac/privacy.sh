@@ -410,6 +410,16 @@ attack_all() {
         done
     done
     if [ "$state" = protected ]; then
+        # A crash ends the guard as well, and the disk stays until the owner cleans up.
+        fresh
+        cat "$at"/*.txt >/dev/null
+        pkill -9 -f "$tool on"
+        sleep 1
+        note "$(as console "diskutil unmount force $part; diskutil mount -mountPoint $theirs/mount $part" | tr '\n' ' ')"
+        try console "after a crash of the server: list elsewhere" ??? 'pattern.bin' "ls $theirs/mount"
+        try console "after a crash of the server: read elsewhere" ??? "$marker" "cat $theirs/mount/hello.txt"
+        for mounted in $(mount | awk '/by-other/ { print $3 }'); do limit 20 sudo umount -f "$mounted"; done
+        kill_server
         # The second line of defence, as if the guard had been stopped or Disk Arbitration restarted.
         for damage in "eraseVolume ExFAT STOLEN PART" "eraseDisk ExFAT STOLEN MBR DISK"; do
             fresh

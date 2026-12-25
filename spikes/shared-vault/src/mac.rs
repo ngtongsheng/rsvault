@@ -164,6 +164,9 @@ pub fn on(
             folder.parent().ok_or("the folder has no parent")?,
             owner.uid(),
         )?;
+        // It stays so. When the volume is taken away, by another account or a watcher, a program that goes on writing
+        // must fail and not leave files on the Mac's own disk.
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o500))?;
     }
 
     let started = Instant::now();
@@ -491,9 +494,11 @@ pub fn off(folder: &Path) -> Result<(), Box<dyn Error>> {
 
     let started = Instant::now();
     // Without Disk Arbitration, which a protected vault has refusing.
-    if disk_at(&mounts, &folder).is_some() {
-        retry(|| run(UMOUNT, &[text(&folder)?]).map(drop))?;
-    }
+    // Another account may unmount it at the same time, so look again before each attempt.
+    retry(|| match disk_at(&run(MOUNT, &[])?, &folder) {
+        Some(_) => run(UMOUNT, &[text(&folder)?]).map(drop),
+        None => Ok(()),
+    })?;
     let closed = Instant::now();
     // Not found by the folder: another account may have unmounted the volume.
     if let Some(disk) = disk_of_image(&run(HDIUTIL, &["info"])?, &nfs.join(IMAGE_NAME)) {
