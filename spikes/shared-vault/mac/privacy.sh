@@ -122,7 +122,7 @@ kill_server() {
         limit 30 hdiutil detach -force "$leftover" >/dev/null 2>&1
     done
     # `off` would take what is left here for the open vault.
-    rm -rf "${temp:?}"/shared-vault-* "${temp:?}"/fuser-*
+    limit 20 rm -rf "${temp:?}"/shared-vault-* "${temp:?}"/fuser-*
 }
 fresh() {
     if [ -n "$server" ] && kill -0 "$server" 2>/dev/null; then turn_off || kill_server; fi

@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use fuser::{Config, MountOption, SessionACL};
+use fuser::{Config, MountOption, SessionACL, SessionUnmounter};
 
 use crate::disk_file::DiskFile;
 use crate::guarded_disk::GuardedDisk;
@@ -38,6 +38,10 @@ const WORK_FOLDER_PREFIX: &str = "shared-vault-";
 /// File in the work folder with the server's socket on the first line and the folder the vault is open at on the
 /// second, for `off`. `hdiutil info` would tell too, but it can wait for minutes on a server that is gone.
 const NOTE: &str = "open-vault";
+/// File that `off` makes in the work folder to have the server unmount itself. An `umount` from outside is not enough:
+/// macOS stops listing the mount before it is done with the server, which ends as soon as it is not listed, and the
+/// `umount` then waits for minutes.
+const CLOSE_REQUEST: &str = "close";
 
 /// The server's own folder, closed to other accounts; the NFS mount is in it. Removed on drop.
 struct WorkFolder(PathBuf);
@@ -75,7 +79,7 @@ impl WorkFolder {
 
 impl Drop for WorkFolder {
     fn drop(&mut self) {
-        // macOS stops listing the NFS mount a little before it is gone, and the server ends when it is not listed.
+        // After an unmount from outside the folder can be busy for a moment.
         if let Err(e) = retry(|| remove_work_folder(&self.0)) {
             eprintln!("could not remove {}: {e}", self.0.display());
         }
@@ -85,10 +89,12 @@ impl Drop for WorkFolder {
 /// `remove_dir`, never recursive: a mount that is still there must not be emptied.
 fn remove_work_folder(work: &Path) -> io::Result<()> {
     fs::remove_dir(work.join("nfs"))?;
-    match fs::remove_file(work.join(NOTE)) {
-        // The mount failed before there was something to note.
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        removed => removed?,
+    for name in [NOTE, CLOSE_REQUEST] {
+        match fs::remove_file(work.join(name)) {
+            // The mount failed before there was something to note, or nobody asked to close.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            removed => removed?,
+        }
     }
     fs::remove_dir(work)
 }
@@ -177,15 +183,14 @@ pub fn on(
     config
         .mount_options
         .push(MountOption::FSName("shared-vault".into()));
-    if std::env::var_os("PROBE_NFS_SYNC").is_some() {
-        config.mount_options.push(MountOption::Sync);
-    }
     // `DiskFs` decides: it lets in the services of macOS that attach the image, which fuser would not.
     config.acl = SessionACL::All;
     if options.watcher {
         config.mount_options.push(MountOption::AutoUnmount);
     }
-    let session = fuser::spawn_mount(filesystem, work.nfs(), &config)?;
+    let mut session = fuser::Session::new(filesystem, work.nfs(), &config)?;
+    let unmounter = session.unmount_callable();
+    let session = session.spawn()?;
     work.note(&folder)?;
     let served = Instant::now();
 
@@ -231,7 +236,8 @@ pub fn on(
         unlocked.elapsed().as_millis()
     );
 
-    // Ends when `off` unmounts the NFS mount.
+    let (request, nfs) = (work.0.join(CLOSE_REQUEST), work.nfs());
+    thread::spawn(move || unmount_on_request(&request, &nfs, unmounter));
     session.join()?;
     drop(guard);
     if let Some(disk) = disk.get() {
@@ -244,6 +250,26 @@ pub fn on(
         requests.lock().unwrap_or_else(PoisonError::into_inner)
     );
     Ok(())
+}
+
+/// Waits for `off`, then unmounts while the session still answers.
+fn unmount_on_request(request: &Path, nfs: &Path, unmounter: SessionUnmounter) {
+    while !request.exists() {
+        thread::sleep(END_STEP);
+    }
+    let unmounter = Mutex::new(unmounter);
+    // The image may stay open for a moment after the disk is gone.
+    let unmounted = retry(|| {
+        let mut unmounter = unmounter.lock().unwrap_or_else(PoisonError::into_inner);
+        unmounter.unmount()
+    });
+    // Every write was flushed to the server, so force loses nothing.
+    if let Err(e) = unmounted {
+        eprintln!("unmounting by force: {e}");
+        if let Err(e) = text(nfs).and_then(|nfs| run(UMOUNT, &["-f", nfs])) {
+            eprintln!("could not unmount: {e}");
+        }
+    }
 }
 
 fn lock(disk: &Mutex<VaultDisk>) -> MutexGuard<'_, VaultDisk> {
@@ -328,16 +354,19 @@ fn open_protected(
         }
         let started = Instant::now();
         let (uid, gid) = (uid.to_string(), gid.to_string());
-        let extra = std::env::var("PROBE_EXFAT").unwrap_or_default();
-        let options = format!("nobrowse,nodev,nosuid{extra}");
-        let how = ["-o", &options, "-u", &uid, "-g", &gid];
+        // An image attached by `diskutil` gets the writes of an fsync only some 0.3 s after it returned, unless `sync`.
+        let options = "nobrowse,nodev,nosuid,sync";
+        let how = ["-o", options, "-u", &uid, "-g", &gid];
         run(
             MOUNT_EXFAT,
             &[&how[..], &["-m", "700", partition, folder]].concat(),
         )?;
         let mounted = Instant::now();
         close();
-        wait_until_hidden(&PathBuf::from(format!("/dev/r{}", name(partition))))?;
+        wait_until_hidden(
+            &PathBuf::from(format!("/dev/r{}", name(partition))),
+            Path::new(image),
+        )?;
         guard.check()?;
         if disk_at(&run(MOUNT, &[])?, Path::new(folder)) != Some(disk) {
             return Err("the volume is not at its folder".into());
@@ -361,8 +390,10 @@ fn open_protected(
 
 /// Waits until the first sector of the partition `raw` reads as zeros. The layers between the device and the server may
 /// answer from a cache.
-fn wait_until_hidden(raw: &Path) -> io::Result<()> {
+fn wait_until_hidden(raw: &Path, image: &Path) -> io::Result<()> {
     retry(|| {
+        // An open has the NFS client ask whether the image changed, and drop what it cached.
+        fs::File::open(image)?;
         let mut sector = [0; 512];
         fs::File::open(raw)?.read_exact(&mut sector)?;
         match sector == [0; 512] {
@@ -446,22 +477,18 @@ pub fn off(folder: &Path) -> Result<(), Box<dyn Error>> {
             .or_else(|_| run(HDIUTIL, &["detach", "-force", disk]).map(drop))?;
     }
     let detached = Instant::now();
-    // The image may stay open for a moment after the disk is gone.
-    // Every write was flushed to the server, so force loses nothing.
-    retry(|| run(UMOUNT, &[text(&nfs)?]).map(drop))
-        .or_else(|_| run(UMOUNT, &["-f", text(&nfs)?]).map(drop))?;
-    let unmounted = Instant::now();
-    // The server removes its folder last.
-    retry(|| match work.try_exists()? {
+    fs::write(work.join(CLOSE_REQUEST), "")?;
+    // The server removes its folder last. It may need `END_TIMEOUT` before it unmounts by force.
+    let ended = || match work.try_exists()? {
         true => Err(io::Error::other("the server did not end")),
         false => Ok(()),
-    })?;
+    };
+    retry(ended).or_else(|_| retry(ended))?;
     println!(
-        "close {} ms, detach {} ms, unmount {} ms, server end {} ms",
+        "close {} ms, detach {} ms, unmount {} ms",
         (closed - started).as_millis(),
         (detached - closed).as_millis(),
-        (unmounted - detached).as_millis(),
-        unmounted.elapsed().as_millis()
+        detached.elapsed().as_millis()
     );
     Ok(())
 }
