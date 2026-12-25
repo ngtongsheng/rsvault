@@ -393,9 +393,20 @@ fn open_protected(
 fn wait_until_hidden(raw: &Path, image: &Path) -> io::Result<()> {
     retry(|| {
         // An open has the NFS client ask whether the image changed, and drop what it cached.
-        fs::File::open(image)?;
+        let began = Instant::now();
+        let file = fs::File::open(image)?;
+        let opened = began.elapsed().as_millis();
         let mut sector = [0; 512];
         fs::File::open(raw)?.read_exact(&mut sector)?;
+        let read = began.elapsed().as_millis();
+        let mut direct = [0; 512];
+        std::os::unix::fs::FileExt::read_exact_at(&file, &mut direct, 128 * 512)?;
+        eprintln!(
+            "PROBE open {opened} raw {read} direct {} raw hidden {} direct hidden {}",
+            began.elapsed().as_millis(),
+            sector == [0; 512],
+            direct == [0; 512]
+        );
         match sector == [0; 512] {
             true => Ok(()),
             false => Err(io::Error::other("the boot sector can still be read")),

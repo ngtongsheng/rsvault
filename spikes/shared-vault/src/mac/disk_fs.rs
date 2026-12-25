@@ -140,6 +140,7 @@ impl Filesystem for DiskFs {
     }
 
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
+        eprintln!("PROBE getattr {ino}");
         match self.attr(ino) {
             Some(attr) => reply.attr(&TTL, &attr),
             None => reply.error(Errno::ENOENT),
@@ -194,6 +195,7 @@ impl Filesystem for DiskFs {
             return reply.error(Errno::EACCES);
         }
         self.count(|requests| requests.reads += 1);
+        eprintln!("PROBE read {size} at {}", offset / 512);
         match self.with_disk(ino, |disk| disk.read(offset, size as usize)) {
             Ok(bytes) => reply.data(&bytes),
             Err(e) => reply.error(e),
@@ -216,6 +218,7 @@ impl Filesystem for DiskFs {
             return reply.error(Errno::EACCES);
         }
         self.count(|requests| requests.writes += 1);
+        eprintln!("PROBE write {} at {}", data.len(), offset / 512);
         match self.with_disk(ino, |disk| disk.write(offset, data)) {
             Ok(()) => reply.written(data.len() as u32),
             Err(e) => reply.error(e),
