@@ -11,7 +11,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -33,6 +33,7 @@ const MOUNT_GUARD: &str = env!("MOUNT_GUARD");
 /// How long `off` retries an unmount and then waits for the server to end.
 const END_TIMEOUT: Duration = Duration::from_secs(20);
 const END_STEP: Duration = Duration::from_millis(50);
+const MOUNT_ANSWER: Duration = Duration::from_millis(500);
 
 const WORK_FOLDER_PREFIX: &str = "shared-vault-";
 /// File in the work folder with the server's socket on the first line and the folder the vault is open at on the
@@ -185,7 +186,9 @@ pub fn on(
         .push(MountOption::FSName("shared-vault".into()));
     // `DiskFs` decides: it lets in the services of macOS that attach the image, which fuser would not.
     config.acl = SessionACL::All;
-    if protected && std::env::var_os("PROBE_NFS").is_some() {
+    if options.attach != Attach::PlainHdiutil {
+        // `diskutil image attach` leaves writes in the cache of the NFS client, also those that an fsync waited for. They
+        // would be lost if this process died.
         config.mount_options.push(MountOption::Sync);
     }
     if options.watcher {
@@ -200,7 +203,17 @@ pub fn on(
     // Only now: the watcher is a fork that keeps a copy of this process's memory, which must not hold keys.
     let is_mounted = {
         let folder = folder.clone();
-        Box::new(move || run(MOUNT, &[]).is_ok_and(|mounts| disk_at(&mounts, &folder).is_some()))
+        Box::new(move || {
+            let folder = folder.clone();
+            let (answer, answered) = mpsc::channel();
+            thread::spawn(move || {
+                let mounts = run(MOUNT, &[]);
+                answer.send(mounts.is_ok_and(|mounts| disk_at(&mounts, &folder).is_some()))
+            });
+            // This is asked in the middle of a write, and `mount` can wait for the volume that waits for this write.
+            // Then the volume is mounted.
+            answered.recv_timeout(MOUNT_ANSWER).unwrap_or(true)
+        })
     };
     let encrypted = vault::unlock(file, password()?.as_bytes())?;
     let unlocked = GuardedDisk::new(encrypted, is_mounted)?;
@@ -357,12 +370,7 @@ fn open_protected(
         }
         let started = Instant::now();
         let (uid, gid) = (uid.to_string(), gid.to_string());
-        // An image attached by `diskutil` gets the writes of an fsync only some 0.3 s after it returned, unless `sync`.
-        let options = match std::env::var_os("PROBE_EXFAT") {
-            Some(_) => "nobrowse,nodev,nosuid,sync",
-            None => "nobrowse,nodev,nosuid",
-        };
-        let how = ["-o", options, "-u", &uid, "-g", &gid];
+        let how = ["-o", "nobrowse,nodev,nosuid", "-u", &uid, "-g", &gid];
         run(
             MOUNT_EXFAT,
             &[&how[..], &["-m", "700", partition, folder]].concat(),

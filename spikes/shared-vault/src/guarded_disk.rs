@@ -21,6 +21,8 @@ const VOLUME_DIRTY: u8 = 2;
 /// How long after the volume was last known to be mounted it may still be written. The last writes of an unmount come
 /// when macOS no longer lists the volume, and after the dirty mark is cleared.
 const LATE_WRITES: Duration = Duration::from_secs(1);
+/// The same while the dirty mark is set. A volume that already had it when it was mounted, after a crash, keeps it.
+const LATE_WRITES_DIRTY: Duration = Duration::from_secs(60);
 
 /// Whether the volume is mounted for its owner.
 pub type IsMounted = Box<dyn Fn() -> bool + Send>;
@@ -31,7 +33,7 @@ pub struct GuardedDisk<D> {
     /// The boot regions read as zeros and keep their content, and the disk is written only while mounted.
     closed: bool,
     is_mounted: IsMounted,
-    /// The volume's own dirty mark. An unmount clears it, so while it is set there is no need to ask `is_mounted`.
+    /// The volume's own dirty mark. An unmount clears it, so while it is set `is_mounted` is asked only now and then.
     dirty: bool,
     last_mounted: Instant,
 }
@@ -67,7 +69,11 @@ impl<D: BlockDevice> GuardedDisk<D> {
         if !self.closed {
             return Ok(true);
         }
-        if !self.dirty && self.last_mounted.elapsed() >= LATE_WRITES {
+        let late = match self.dirty {
+            true => LATE_WRITES_DIRTY,
+            false => LATE_WRITES,
+        };
+        if self.last_mounted.elapsed() >= late {
             if !(self.is_mounted)() {
                 return Ok(false);
             }
@@ -238,6 +244,12 @@ mod tests {
         assert!(disk.write_blocks(START, &flags).is_err());
         mounted.store(true, Ordering::SeqCst);
         disk.write_blocks(31, &[0xee; BLOCK_SIZE]).unwrap();
+
+        // A mark that stays does not keep the disk open for good.
+        disk.write_blocks(START, &flags).unwrap();
+        mounted.store(false, Ordering::SeqCst);
+        disk.last_mounted -= LATE_WRITES_DIRTY;
+        assert!(disk.write_blocks(31, &[0xee; BLOCK_SIZE]).is_err());
     }
 
     #[test]

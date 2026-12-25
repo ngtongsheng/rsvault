@@ -216,7 +216,6 @@ impl Filesystem for DiskFs {
             return reply.error(Errno::EACCES);
         }
         self.count(|requests| requests.writes += 1);
-        eprintln!("PROBE write {} at {}", data.len(), offset / 512);
         match self.with_disk(ino, |disk| disk.write(offset, data)) {
             Ok(()) => reply.written(data.len() as u32),
             Err(e) => reply.error(e),
