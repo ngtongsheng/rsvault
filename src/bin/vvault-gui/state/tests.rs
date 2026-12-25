@@ -40,6 +40,7 @@ fn finished(
         name: name.to_owned(),
         action,
         result,
+        warning: None,
         vaults: Ok(vaults),
     }
 }
@@ -155,6 +156,22 @@ fn turning_on_goes_through_the_password_dialog() {
     view.apply(finished("a", Action::TurnOn, Ok(()), vec![vault("a", ON)]));
     assert_eq!(view.headline(), "1 OPEN");
     assert_eq!(view.status_line(), Note::plain("a is on"));
+}
+
+#[test]
+fn a_damaged_header_warning_is_red_and_stays_after_a_refresh() {
+    let mut view = showing(vec![vault("a", State::Off)]);
+    typed(&mut view);
+    view.confirm();
+    view.apply(Event::Finished {
+        name: "a".to_owned(),
+        action: Action::TurnOn,
+        result: Ok(()),
+        warning: Some("the header is damaged".to_owned()),
+        vaults: Ok(vec![vault("a", ON)]),
+    });
+    view.apply(Event::Listed(Ok(vec![vault("a", ON)])));
+    assert_eq!(view.status_line(), Note::error("a: the header is damaged"));
 }
 
 #[test]

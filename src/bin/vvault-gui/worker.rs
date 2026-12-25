@@ -49,6 +49,8 @@ pub enum Event {
         name: String,
         action: Action,
         result: Result<(), Error>,
+        /// What a vault that turned on has to be told about itself.
+        warning: Option<String>,
         /// The vaults as they are afterwards.
         vaults: Result<Vec<VaultStatus>, Error>,
     },
@@ -95,8 +97,17 @@ fn run(command: Command, own: &Sender<Command>) -> Option<Event> {
     let event = match command {
         Command::Refresh => Event::Listed(ops::status()),
         Command::TurnOn { name, password } => {
-            let result = turn_on(&name, password);
-            finished(name, Action::TurnOn, result)
+            let (result, warning) = match turn_on(&name, password) {
+                Ok(warning) => (Ok(()), warning),
+                Err(e) => (Err(e), None),
+            };
+            Event::Finished {
+                name,
+                action: Action::TurnOn,
+                result,
+                warning,
+                vaults: ops::status(),
+            }
         }
         Command::TurnOff { name } => {
             let result = ops::off(&name, true).map(|_| ());
@@ -126,9 +137,9 @@ fn run(command: Command, own: &Sender<Command>) -> Option<Event> {
     Some(event)
 }
 
-fn turn_on(name: &str, password: Zeroizing<String>) -> Result<(), Error> {
-    ops::check_on(name)?.turn_on(password, true)??;
-    Ok(())
+/// The vault's warning, if it turned on with one.
+fn turn_on(name: &str, password: Zeroizing<String>) -> Result<Option<String>, Error> {
+    Ok(ops::check_on(name)?.turn_on(password, true)??.warning)
 }
 
 fn delete(name: &str, password: Option<Zeroizing<String>>) -> Result<(), Error> {
@@ -141,6 +152,7 @@ fn finished(name: String, action: Action, result: Result<(), Error>) -> Event {
         name,
         action,
         result,
+        warning: None,
         vaults: ops::status(),
     }
 }

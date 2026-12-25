@@ -200,6 +200,7 @@ mod tests {
             name: "a".into(),
             path: r"C:\Temp\a\".into(),
             message: "a is on at C:\\Temp\\a\\".into(),
+            warning: None,
         });
         let doc: serde_json::Value = serde_json::from_str(&outcome.json()).expect("valid JSON");
         assert_eq!(

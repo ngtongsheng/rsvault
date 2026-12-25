@@ -217,7 +217,7 @@ The vault protects the files inside it, not the traces that opening them leaves 
 | `... is already on` | Nothing to do. |
 | `... vaults are on; turn one off first` | Turn one off. |
 | `the vault file is missing` or `FILE MISSING` | Put the file back (plug its disk in), or delete the vault from the list. |
-| `... the primary vault header is damaged ...` | Shown on the command line only. The vault is on: copy your files out and make a new vault. |
+| `... the primary vault header is damaged ...` | The vault is on: copy your files out and make a new vault. |
 
 **When deleting a vault**
 
