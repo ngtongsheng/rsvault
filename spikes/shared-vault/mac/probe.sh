@@ -13,6 +13,12 @@ on() {
     "$tool" on $flags "$base/v.rsv" "$base/open" < <(pass) 2>&1 | perl -MTime::HiRes=time -ne 'BEGIN { $| = 1; $s = time } printf "%6d %s", (time - $s) * 1000, $_' >"$base/log" &
     for _ in $(seq 800); do grep -q ' on: ' "$base/log" && return; sleep 0.05; done
     echo "ON FAILED"
+    cat "$base/log"
+    ps -axo pid,ppid,stat,etime,command | grep -E 'shared-vault|diskutil|mount|diskimages' | grep -v grep
+    sample "$(pgrep -f "$tool on" | head -1)" 1 2>/dev/null | head -120
+    mount | tail -3
+    pkill -9 -f "$tool on"
+    exit 1
 }
 entry() {
     rm -f "$base/x.img"
@@ -20,8 +26,9 @@ entry() {
     perl -0777 -ne 'my $n = join "", map { "$_\0" } split //, "synced.txt"; my $i = index($_, $n); print "  in the vault: ", $i < 0 ? "NO entry" : "entry at sector " . int($i / 512), "\n"; print "  volume flags ", ord(substr $_, 128 * 512 + 106, 1), "\n"' "$base/x.img"
 }
 flags=
-for round in 1 2 3 4 5; do
+(sleep 560; echo TOO LONG; kill -9 $) &
 for combo in nfs both; do
+for round in 1 2 3 4 5 6; do
     export PROBE_NFS=1
     unset PROBE_EXFAT
     [ $combo = both ] && export PROBE_EXFAT=1
