@@ -41,7 +41,7 @@ and, from v0.1.3, the account that installed the MSI can use the service.
 
 The password is one line on stdin; trailing CR/LF is stripped and an empty password is rejected with
 `input_needed` (exit `7`). Read it from the owner's secret store and pipe it directly; never pass a password as an
-argument or environment variable.
+argument or environment variable. `create` takes at most 8192 bytes and fails over that with `other` (exit `1`).
 
 PowerShell:
 

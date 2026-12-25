@@ -5,9 +5,9 @@ use std::ops::Range;
 
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::ops::MAX_NEW_PASSWORD;
+
 const MASK: char = '•';
-/// The service refuses longer passwords.
-const MAX_BYTES: usize = 1024;
 
 pub struct Password {
     text: Zeroizing<String>,
@@ -17,7 +17,7 @@ pub struct Password {
 impl Default for Password {
     fn default() -> Self {
         Self {
-            text: Zeroizing::new(String::with_capacity(MAX_BYTES)),
+            text: Zeroizing::new(String::with_capacity(MAX_NEW_PASSWORD)),
             mask: String::new(),
         }
     }
@@ -40,7 +40,7 @@ impl Password {
     /// Inserts `text` before the character at `index` and returns the number of characters inserted: all of them,
     /// or none when the password would get too long.
     pub fn insert(&mut self, text: &str, index: usize) -> usize {
-        if self.text.len() + text.len() > MAX_BYTES {
+        if self.text.len() + text.len() > MAX_NEW_PASSWORD {
             return 0;
         }
         let at = self.byte_index(index);
@@ -115,7 +115,10 @@ mod tests {
     fn never_moves_to_a_new_allocation() {
         let mut password = Password::default();
         let before = password.text.as_ptr();
-        assert_eq!(password.insert(&"x".repeat(MAX_BYTES), 0), MAX_BYTES);
+        assert_eq!(
+            password.insert(&"x".repeat(MAX_NEW_PASSWORD), 0),
+            MAX_NEW_PASSWORD
+        );
         assert_eq!(password.insert("y", 0), 0);
         password.wipe();
         password.insert("dummy", 0);

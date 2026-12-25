@@ -13,6 +13,27 @@ use crate::registry::{self, Registry, VaultEntry};
 use crate::vault::{self, Fill, KdfParams};
 use crate::{Error, ErrorKind};
 
+/// The longest password of a new vault, in bytes. JSON escapes a byte to at most six, so even the worst one leaves
+/// room in the 64 KiB pipe message that turns a vault on. Older vaults may have longer ones, so `on` has no such limit.
+pub const MAX_NEW_PASSWORD: usize = 8 << 10;
+
+/// Whether `password` can be that of a new vault.
+pub fn check_new_password(password: &str) -> Result<(), Error> {
+    if password.is_empty() {
+        return Err(Error::new(
+            ErrorKind::InputNeeded,
+            "password must not be empty",
+        ));
+    }
+    if password.len() > MAX_NEW_PASSWORD {
+        return Err(Error::new(
+            ErrorKind::Other,
+            format!("password is longer than {MAX_NEW_PASSWORD} bytes"),
+        ));
+    }
+    Ok(())
+}
+
 /// The vault to create. `file` and `mount` default to `<name>.rsv` and `<name>` in [`default_folder`].
 pub struct NewVault {
     pub name: String,
@@ -84,12 +105,7 @@ impl CreatePlan {
 
     /// Writes the vault file and registers it. `Fill::Random` takes as long as writing the whole vault.
     pub fn create(self, password: Zeroizing<String>, fill: Fill) -> Result<CreateResult, Error> {
-        if password.is_empty() {
-            return Err(Error::new(
-                ErrorKind::InputNeeded,
-                "password must not be empty",
-            ));
-        }
+        check_new_password(&password)?;
         self.create_parent_folder()?;
         let Self {
             entry,

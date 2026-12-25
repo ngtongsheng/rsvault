@@ -228,7 +228,7 @@ If the message starts with `mount folder` and says the directory is not empty, t
 - Windows 11, 64-bit.
 - A vault is at least 8 MB. Its file is about 2 MB bigger than the size you chose, and the folder or drive holds a little less.
 - You cannot change a vault's size, password or drive letter. There is no command to rename a vault or to add an existing file.
-- A password can be up to 1024 bytes (1024 plain English characters). The command line lets you create a vault with a longer one, but it can never be turned on.
+- The password of a new vault can be up to 8192 bytes (8192 plain English characters). An older vault with a longer one can be turned on from the command line.
 - One account can have 10 vaults on at once.
 - The window makes one vault at a time.
 - The window and turning vaults on and off need the [MSI install](install.md#install-with-the-msi).

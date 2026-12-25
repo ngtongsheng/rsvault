@@ -68,11 +68,7 @@ pub fn prompt_new_password() -> io::Result<Zeroizing<String>> {
             .mask('*')
             .allow_empty()
             .validate(|input: &String| {
-                if input.is_empty() {
-                    Err("password must not be empty")
-                } else {
-                    Ok(())
-                }
+                ops::check_new_password(input).map_err(|error| error.to_string())
             })
             .interact()?,
     );

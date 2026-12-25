@@ -29,7 +29,6 @@ pub const PIPE: &str = r"\\.\pipe\vvault";
 const MAX_MESSAGE: usize = 64 << 10;
 /// The pipe's outgoing buffer holds the largest reply, so writing one does not wait for the client.
 pub const REPLY_BUFFER: u32 = MAX_MESSAGE as u32;
-const MAX_PASSWORD: usize = 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_STEP: Duration = Duration::from_millis(20);
 /// How long a client may take to send its request; a silent one holds a thread until then.
@@ -97,8 +96,9 @@ impl Request {
                         app_dir.display()
                     ));
                 }
-                if password.is_empty() || password.len() > MAX_PASSWORD {
-                    return Err(format!("password must be 1-{MAX_PASSWORD} bytes"));
+                // No upper bound here: an older vault may have a long one, and `MAX_MESSAGE` already caps the request.
+                if password.is_empty() {
+                    return Err("password must not be empty".to_owned());
                 }
                 Ok(())
             }
@@ -280,6 +280,8 @@ pub fn write_reply(client: &Client, response: &Response) -> io::Result<()> {
 
 /// CLI side: sends one request to the installed service and returns its reply.
 pub fn request(request: &Request) -> Result<Response, Error> {
+    // Before connecting, so a request that is too long is not reported as an unreachable service.
+    let line = encode(request)?;
     let not_running = "the vvault service is not running; install vvault with the MSI installer";
     let service_pid = service::service_pid()?
         .ok_or_else(|| Error::new(ErrorKind::ServiceUnavailable, not_running))?;
@@ -299,10 +301,7 @@ pub fn request(request: &Request) -> Result<Response, Error> {
             ),
         ));
     }
-    let sent = encode(request).and_then(|line| {
-        (&stream).write_all(&line)?;
-        stream.flush()
-    });
+    let sent = (&stream).write_all(&line).and_then(|()| stream.flush());
     sent.map_err(unreachable)?;
     let reply = decode(BufReader::new(&stream)).map_err(|e| {
         if e.kind() == io::ErrorKind::InvalidData {
@@ -455,7 +454,6 @@ pub mod tests {
         assert!(on("Bad Name", "dummy").validate().is_err());
         assert!(on("../x", "dummy").validate().is_err());
         assert!(on("a", "").validate().is_err());
-        assert!(on("a", &"p".repeat(MAX_PASSWORD + 1)).validate().is_err());
         assert!(
             Request::Off {
                 name: String::new()
@@ -463,6 +461,22 @@ pub mod tests {
             .validate()
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_long_password_is_valid_and_survives_the_wire() {
+        let request = on("a", &"p".repeat(2000));
+        assert!(request.validate().is_ok());
+        assert_eq!(round_trip(&request), request);
+    }
+
+    /// JSON escapes a control character to six bytes, the most any byte of a password can take.
+    #[test]
+    fn the_longest_new_password_fits_a_message() {
+        let app_dir = PathBuf::from(format!(r"C:\{}", "a".repeat(297)));
+        let request = on_at("a", app_dir, &"\u{1}".repeat(8192));
+        assert!(request.validate().is_ok());
+        assert_eq!(round_trip(&request), request);
     }
 
     #[test]
@@ -577,6 +591,20 @@ pub mod tests {
             decode::<Response>(BufReader::new(&client)).unwrap(),
             reply()
         );
+    }
+
+    /// More than the pipe takes in one go: the client's write ends only as the service reads.
+    #[test]
+    fn pipe_carries_the_longest_new_password() {
+        let (path, listener) = listen("long", &and_serve("D:P"));
+        let server = thread::spawn(move || {
+            let stream = listener.accept().unwrap();
+            read_request(&stream, REQUEST_TIME).unwrap()
+        });
+        let client = connect(&path).unwrap();
+        let request = on("a", &"\u{1}".repeat(8192));
+        (&client).write_all(&encode(&request).unwrap()).unwrap();
+        assert_eq!(server.join().unwrap(), request);
     }
 
     fn carries_a_request(case: &str, sddl: &str) {

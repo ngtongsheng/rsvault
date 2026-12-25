@@ -177,6 +177,28 @@ fn create_status_and_delete_lifecycle() {
 }
 
 #[test]
+fn a_password_over_8192_bytes_creates_nothing() {
+    let env = TempEnv::new("long-password");
+    let output = env.run_with_stdin(CREATE_ARGS, &format!("{}\n", "p".repeat(8193)));
+    let message = assert_error_json(&output, 1, "other");
+    assert!(message.contains("8192"), "{message}");
+    assert!(!message.contains("ppp"), "message quotes the password");
+    assert!(!env.vault_file(NAME).exists());
+    let status = json_stdout(&env.run(&["status", "--json"]));
+    assert_eq!(status["vaults"], Value::Array(Vec::new()));
+}
+
+#[test]
+fn a_password_of_8192_bytes_creates_and_deletes() {
+    let env = TempEnv::new("longest-password");
+    let line = format!("{}\n", "p".repeat(8192));
+    drop(json_stdout(&env.run_with_stdin(CREATE_ARGS, &line)));
+    let args = ["delete", NAME, "--yes", "--password-stdin", "--json"];
+    drop(json_stdout(&env.run_with_stdin(&args, &line)));
+    assert!(!env.vault_file(NAME).exists());
+}
+
+#[test]
 fn duplicate_name_is_conflict() {
     let env = TempEnv::new("duplicate");
     drop(json_stdout(&env.create()));
