@@ -429,7 +429,24 @@ attack_all() {
     [ "$(tr -d '\r' <"$at/hello.txt")" = "$marker" ] && echo mine >"$at/mine.txt" && [ "$(cat "$at/mine.txt")" = mine ] && rm "$at/mine.txt" && [ ! -e "$at/mine.txt" ] && ok=1
     judge "the OWNER reads, writes and deletes" 111 $ok ""
     turn_off
-    if [ "$state" = protected ]; then after_crash; fi
+    if [ "$state" = protected ]; then
+        mount_by_fskit
+        after_crash
+    fi
+}
+
+# Only reported: macOS 27 has no exFAT for `mount_exfat`. Can the owner mount without Disk Arbitration there?
+mount_by_fskit() {
+    local image=$base/fskit.img own ok=0
+    printf '%s\n' "$password" | "$tool" export "$base/clean.rsv" "$image" >/dev/null
+    chmod 600 "$image"
+    mkdir -p "$base/fskit"
+    own=$(diskutil image attach --noMount "$image" | awk 'NR == 1 { print $1 }')
+    limit 30 mount -F -t exfat -o nobrowse "${own}s1" "$base/fskit" >"$base/fskit.log" 2>&1
+    grep -q "$marker" "$base/fskit/hello.txt" && ok=1
+    judge "the OWNER mounts by mount -F" '???' $ok "$(cat "$base/fskit.log"; mount | grep "$base/fskit")"
+    umount "$base/fskit"
+    hdiutil detach -force "$own" >/dev/null
 }
 
 # A crash ends the guard as well, and the disk stays until the owner cleans up. Comes last, as commands that touch the
@@ -440,8 +457,8 @@ after_crash() {
     pkill -9 -f "$tool on"
     sleep 1
     limit 60 as console "diskutil unmount force $part; diskutil mount -mountPoint $theirs/mount $part; ls $theirs/mount; cat $theirs/mount/hello.txt" >"$base/crash.log" 2>&1
-    judge "after a crash: mount it elsewhere, list (console)" ??? "$(grep -c pattern.bin "$base/crash.log")" "$(cat "$base/crash.log")"
-    judge "after a crash: mount it elsewhere, read (console)" ??? "$(grep -c "$marker" "$base/crash.log")" ""
+    judge "after a crash: mount it elsewhere, list (console)" '???' "$(grep -c pattern.bin "$base/crash.log")" "$(cat "$base/crash.log")"
+    judge "after a crash: mount it elsewhere, read (console)" '???' "$(grep -c "$marker" "$base/crash.log")" ""
     kill_server
 }
 
