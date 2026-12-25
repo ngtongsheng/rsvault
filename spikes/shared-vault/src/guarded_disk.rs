@@ -4,11 +4,21 @@
 //! mounted filesystem does not need its boot region any more, so that is hidden once the owner has it open, and
 //! a second mount finds nothing. They can also have the disk erased. So once the volume is no longer mounted for
 //! its owner, nothing is written.
+//!
+//! On macOS 27 only Disk Arbitration mounts exFAT, and it cannot be told for certain whose request it follows. So until
+//! the volume is seen mounted for its owner and nowhere else, what the files hold reads as zeros. Not as an error: the
+//! layer that attaches the image reads 1 MiB at a time, and an error next to what a mount needs would fail that too.
 
+use std::collections::BTreeSet;
 use std::io;
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use crate::block::{BLOCK_SIZE, BlockDevice};
+use crate::exfat_metadata::sectors_for_a_mount;
+
+/// The unit in which macOS reads and caches an attached image, in sectors.
+pub const CACHE_UNIT: u64 = (1 << 20) / BLOCK_SIZE as u64;
 
 /// exFAT's main and backup boot regions, 12 sectors each, at the start of the partition.
 const BOOT_REGIONS: u64 = 24;
@@ -27,9 +37,24 @@ const LATE_WRITES_DIRTY: Duration = Duration::from_secs(60);
 /// Whether the volume is mounted for its owner.
 pub type IsMounted = Box<dyn Fn() -> bool + Send>;
 
+/// What the disk shows of the files.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Files {
+    /// The volume is not known to be mounted for its owner, or caches are not clear yet: zeros.
+    Withheld,
+    Shown,
+    /// The volume was taken away from its owner: errors.
+    Gone,
+}
+
 pub struct GuardedDisk<D> {
     disk: D,
     partition_start: u64,
+    files: Files,
+    /// What a mount reads, shown while the files are withheld.
+    needed: Vec<Range<u64>>,
+    /// The cache units in which something was withheld from a reader.
+    withheld: BTreeSet<u64>,
     /// The boot regions read as zeros and keep their content, and the disk is written only while mounted.
     closed: bool,
     is_mounted: IsMounted,
@@ -52,6 +77,9 @@ impl<D: BlockDevice> GuardedDisk<D> {
         Ok(Self {
             disk,
             partition_start: start.into(),
+            files: Files::Shown,
+            needed: Vec::new(),
+            withheld: BTreeSet::new(),
             closed: false,
             is_mounted,
             dirty: false,
@@ -59,13 +87,57 @@ impl<D: BlockDevice> GuardedDisk<D> {
         })
     }
 
-    /// Hides the boot regions from now on.
+    /// The volume is mounted for its owner: hides the boot regions from now on, and takes the writes of the volume. It has
+    /// some at once, which hold up reads of the same cache unit, so they cannot wait until the files are shown.
     pub fn close(&mut self) {
         self.closed = true;
     }
 
+    /// Whether the volume was not closed properly, so that macOS repairs it before a mount.
+    pub fn needs_repair(&mut self) -> io::Result<bool> {
+        let mut boot = [0; BLOCK_SIZE];
+        self.disk.read_blocks(self.partition_start, &mut boot)?;
+        Ok(boot[VOLUME_FLAGS] & VOLUME_DIRTY != 0)
+    }
+
+    /// Shows only what a mount needs until `show_files`.
+    pub fn withhold_files(&mut self) -> io::Result<()> {
+        self.needed = sectors_for_a_mount(&mut self.disk, self.partition_start)?;
+        self.files = Files::Withheld;
+        Ok(())
+    }
+
+    /// Shows the files, unless the volume was taken away meanwhile. Returns the cache units that may still hold zeros in
+    /// their place.
+    pub fn show_files(&mut self) -> io::Result<BTreeSet<u64>> {
+        if self.files == Files::Gone {
+            return Err(io::Error::other("the volume was taken away"));
+        }
+        self.files = Files::Shown;
+        Ok(std::mem::take(&mut self.withheld))
+    }
+
+    /// The volume is no longer mounted for its owner: nothing of it is shown from now on.
+    pub fn take_away(&mut self) {
+        self.files = Files::Gone;
+    }
+
+    /// Whether `lba` holds what a mount does not need: files, folders below the first, and what is outside of the volume.
+    fn holds_files(&self, lba: u64) -> bool {
+        lba != 0 && !self.needed.iter().any(|needed| needed.contains(&lba))
+    }
+
     /// Whether `buf` may be written at `lba`.
     fn may_write(&mut self, lba: u64, buf: &[u8]) -> io::Result<bool> {
+        if self.files == Files::Withheld && !self.closed {
+            // A mount marks the volume as in use. Anything else is for the owner's volume to write, once it is known.
+            for (lba, block) in (lba..).zip(buf.chunks(BLOCK_SIZE)) {
+                if !self.keeps_boot_region(lba, block)? {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+            }
+            return Ok(true);
+        }
         if !self.closed {
             return Ok(true);
         }
@@ -106,11 +178,21 @@ impl<D: BlockDevice> BlockDevice for GuardedDisk<D> {
     }
 
     fn read_blocks(&mut self, lba: u64, buf: &mut [u8]) -> io::Result<()> {
+        if self.files == Files::Gone {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "refused to read: the volume was taken away",
+            ));
+        }
         self.disk.read_blocks(lba, buf)?;
         let hidden = self.partition_start..self.partition_start + BOOT_REGIONS;
         for (lba, block) in (lba..).zip(buf.chunks_mut(BLOCK_SIZE)) {
             if self.closed && hidden.contains(&lba) {
                 block.fill(0);
+            }
+            if self.files == Files::Withheld && self.holds_files(lba) {
+                block.fill(0);
+                self.withheld.insert(lba / CACHE_UNIT);
             }
         }
         Ok(())
@@ -250,6 +332,87 @@ mod tests {
         mounted.store(false, Ordering::SeqCst);
         disk.last_mounted -= LATE_WRITES_DIRTY;
         assert!(disk.write_blocks(31, &[0xee; BLOCK_SIZE]).is_err());
+    }
+
+    /// An exFAT volume of 16 sectors at `START`, with clusters of one sector from sector 6 of the disk on: cluster 2 is
+    /// the allocation bitmap, 3 the upcase table, 4 and 6 the root folder, 5 a file. Every other sector is 0xff.
+    fn exfat_disk() -> GuardedDisk<MemoryDisk> {
+        let mut bytes = vec![0xff; 32 * BLOCK_SIZE];
+        let mut put = |sector: usize, at: usize, value: &[u8]| {
+            bytes[sector * BLOCK_SIZE + at..][..value.len()].copy_from_slice(value);
+        };
+        put(0, 454, &(START as u32).to_le_bytes());
+        put(0, 510, &[0x55, 0xaa]);
+        put(2, 3, b"EXFAT   ");
+        put(2, 80, &2u32.to_le_bytes());
+        put(2, 88, &4u32.to_le_bytes());
+        put(2, 92, &12u32.to_le_bytes());
+        put(2, 96, &4u32.to_le_bytes());
+        put(2, 106, &[0, 0]);
+        put(2, 108, &[9, 0]);
+        put(4, 4 * 4, &6u32.to_le_bytes());
+        put(8, 0, &[0; BLOCK_SIZE]);
+        for entry in 0..16 {
+            put(8, entry * 32, &[0x05]);
+        }
+        put(10, 0, &[0; BLOCK_SIZE]);
+        put(10, 0, &[0x81]);
+        put(10, 20, &2u32.to_le_bytes());
+        put(10, 32, &[0x82]);
+        put(10, 52, &3u32.to_le_bytes());
+        let mut disk = GuardedDisk::new(MemoryDisk(bytes), Box::new(|| true)).unwrap();
+        disk.withhold_files().unwrap();
+        disk
+    }
+
+    #[test]
+    fn withholds_all_but_what_a_mount_needs_until_shown() {
+        let mut disk = exfat_disk();
+        let stored = disk.disk.0.clone();
+        let mut read = vec![0; stored.len()];
+        disk.read_blocks(0, &mut read).unwrap();
+        for lba in 0..32 {
+            let sector = lba * BLOCK_SIZE..(lba + 1) * BLOCK_SIZE;
+            match lba {
+                // The table, the volume up to its clusters, both tables and the root folder.
+                0 | 2..=8 | 10 => assert_eq!(read[sector.clone()], stored[sector], "{lba}"),
+                _ => assert_eq!(read[sector], [0; BLOCK_SIZE], "{lba}"),
+            }
+        }
+
+        assert_eq!(disk.show_files().unwrap(), BTreeSet::from([0]));
+        disk.read_blocks(0, &mut read).unwrap();
+        assert_eq!(read, stored);
+        assert!(disk.show_files().unwrap().is_empty());
+    }
+
+    #[test]
+    fn before_the_owner_has_it_only_the_flags_are_written() {
+        let mut disk = exfat_disk();
+        let mut boot = disk.disk.0[2 * BLOCK_SIZE..3 * BLOCK_SIZE].to_vec();
+        boot[VOLUME_FLAGS] = VOLUME_DIRTY;
+        assert!(!disk.needs_repair().unwrap());
+        disk.write_blocks(START, &boot).unwrap();
+        assert!(disk.needs_repair().unwrap());
+        boot[3] = 0;
+        assert!(disk.write_blocks(START, &boot).is_err());
+        let refused = |disk: &mut GuardedDisk<MemoryDisk>| {
+            let written = disk.write_blocks(30, &[1; BLOCK_SIZE]);
+            written.map_err(|e| e.kind())
+        };
+        assert_eq!(refused(&mut disk), Err(io::ErrorKind::WouldBlock));
+        disk.close();
+        assert_eq!(refused(&mut disk), Ok(()));
+    }
+
+    #[test]
+    fn shows_nothing_once_the_volume_is_taken_away() {
+        let mut disk = exfat_disk();
+        disk.show_files().unwrap();
+        disk.take_away();
+        assert!(disk.read_blocks(9, &mut [0; BLOCK_SIZE]).is_err());
+        assert!(disk.show_files().is_err());
+        assert!(disk.read_blocks(9, &mut [0; BLOCK_SIZE]).is_err());
     }
 
     #[test]

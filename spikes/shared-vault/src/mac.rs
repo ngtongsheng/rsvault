@@ -2,38 +2,42 @@
 //! private Unix socket, and `hdiutil` attaches that file, so macOS mounts the exFAT inside.
 
 mod disk_fs;
+mod mount_guard;
 
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use fuser::{Config, MountOption, SessionACL, SessionUnmounter};
 
+use crate::block::BLOCK_SIZE;
 use crate::disk_file::DiskFile;
-use crate::guarded_disk::GuardedDisk;
+use crate::guarded_disk::{CACHE_UNIT, GuardedDisk};
 use crate::mount_listing::{attached_disk, disk_at, disk_of_image, server_socket_at};
 use crate::vault;
 use disk_fs::{DiskFs, IMAGE_NAME, Requests, UnlockedDisk, VaultDisk};
+use mount_guard::MountGuard;
 
 const HDIUTIL: &str = "/usr/bin/hdiutil";
 const DISKUTIL: &str = "/usr/sbin/diskutil";
 const MOUNT: &str = "/sbin/mount";
-const MOUNT_EXFAT: &str = "/sbin/mount_exfat";
 const UMOUNT: &str = "/sbin/umount";
-/// Built from `mac/mount-guard.c`.
-const MOUNT_GUARD: &str = env!("MOUNT_GUARD");
+const FSCK_EXFAT: &str = "/sbin/fsck_exfat";
 /// How long `off` retries an unmount and then waits for the server to end.
 const END_TIMEOUT: Duration = Duration::from_secs(20);
 const END_STEP: Duration = Duration::from_millis(50);
 const MOUNT_ANSWER: Duration = Duration::from_millis(500);
+/// macOS keeps about the last 16 units that it read of an attached image. Reading this many others makes it forget them.
+const UNITS_TO_FORGET: u64 = 32;
+const UNIT_BYTES: u64 = CACHE_UNIT * BLOCK_SIZE as u64;
 
 const WORK_FOLDER_PREFIX: &str = "shared-vault-";
 /// File in the work folder with the server's socket on the first line and the folder the vault is open at on the
@@ -172,7 +176,6 @@ pub fn on(
     let started = Instant::now();
     let disk = UnlockedDisk::default();
     let requests = Arc::new(Mutex::new(Requests::default()));
-    let closed = Arc::new(AtomicBool::new(false));
     let filesystem = DiskFs {
         disk: Arc::clone(&disk),
         requests: Arc::clone(&requests),
@@ -180,7 +183,7 @@ pub fn on(
         uid: owner.uid(),
         gid: owner.gid(),
         modified: SystemTime::now(),
-        closed: Arc::clone(&closed),
+        always_changed: protected,
         open_to_all: !protected,
     };
     let mut config = Config::default();
@@ -192,6 +195,13 @@ pub fn on(
     if options.attach != Attach::PlainHdiutil {
         // `diskutil image attach` leaves writes in the cache of the NFS client. They would be lost if this process died.
         config.mount_options.push(MountOption::Sync);
+    }
+    if protected {
+        // What the disk shows changes while the vault is opened, so nothing may come from a cache of the client.
+        for option in ["actimeo=0", "readahead=0"] {
+            let option = MountOption::CUSTOM(option.into());
+            config.mount_options.push(option);
+        }
     }
     if options.watcher {
         config.mount_options.push(MountOption::AutoUnmount);
@@ -219,7 +229,7 @@ pub fn on(
     };
     let encrypted = vault::unlock(file, password()?.as_bytes())?;
     let unlocked = GuardedDisk::new(encrypted, is_mounted)?;
-    let vault_disk = disk.get_or_init(|| Mutex::new(DiskFile::new(unlocked)));
+    disk.get_or_init(|| Mutex::new(DiskFile::new(unlocked)));
     let unlocked = Instant::now();
 
     let image = work.nfs().join(IMAGE_NAME);
@@ -227,12 +237,7 @@ pub fn on(
     let mut guard = None;
     let attached = match options.attach {
         Attach::Protected => {
-            let close = || {
-                lock(vault_disk).device().close();
-                closed.store(true, Ordering::SeqCst);
-            };
-            let (attached, started) =
-                open_protected(folder, image, owner.uid(), owner.gid(), close)?;
+            let (attached, started) = open_protected(folder, image, owner.uid(), &disk)?;
             guard = Some(started);
             attached
         }
@@ -306,60 +311,28 @@ fn only_ours(path: &Path, uid: u32) -> io::Result<()> {
     Ok(())
 }
 
-/// The process that refuses what others ask of Disk Arbitration for the disk of one image. Ends on drop, or with this process.
-struct MountGuard(Child);
-
-impl MountGuard {
-    /// Returns once it is asked before every mount.
-    fn start(image: &str) -> io::Result<Self> {
-        let mut guard = Self(
-            Command::new(MOUNT_GUARD)
-                .arg(image)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()?,
-        );
-        let mut line = String::new();
-        if let Some(output) = &mut guard.0.stdout {
-            BufReader::new(output).read_line(&mut line)?;
-        }
-        if line != "ready\n" {
-            return Err(io::Error::other("the mount guard did not start"));
-        }
-        Ok(guard)
-    }
-
-    fn check(&mut self) -> io::Result<()> {
-        match self.0.try_wait()? {
-            None => Ok(()),
-            Some(status) => Err(io::Error::other(format!("the mount guard ended: {status}"))),
-        }
-    }
-}
-
-impl Drop for MountGuard {
-    fn drop(&mut self) {
-        if let Err(e) = self.0.kill().and_then(|()| self.0.wait()) {
-            eprintln!("could not end the mount guard: {e}");
-        }
-    }
-}
-
 /// Attaches `image` and mounts its partition at `folder` so that no other account gets at the files.
 ///
 /// 1. Have Disk Arbitration refuse to mount or unmount the disk that will appear. It would do so for whoever is at the
 ///    console.
-/// 2. Attach without mounting. The device nodes get the mode of the image, so only we can open them. Check that.
-/// 3. Mount it ourselves, without Disk Arbitration.
+/// 2. Attach without mounting. The device nodes get the mode of the image, so only we can open them. Check that. The
+///    disk shows what a mount needs and zeros in place of the files.
+///    After a crash the volume is repaired first.
+/// 3. Have the guard mount it, and see that it is at `folder` and nowhere else.
 /// 4. Hide the boot region: should the volume be unmounted by force and the guard be gone, it cannot be mounted again.
+/// 5. Only now show the files. Each time wait until nothing older comes from a cache.
 fn open_protected(
     folder: &str,
     image: &str,
     uid: u32,
-    gid: u32,
-    close: impl Fn(),
+    served: &UnlockedDisk,
 ) -> Result<(String, MountGuard), Box<dyn Error>> {
-    let mut guard = MountGuard::start(image)?;
+    let mut guard = MountGuard::start(image, Arc::clone(served))?;
+    let served = served.get().ok_or("the vault is not unlocked")?;
+    let needs_repair = lock(served).device().needs_repair()?;
+    if !needs_repair {
+        lock(served).device().withhold_files()?;
+    }
     let attached = run(DISKUTIL, &["image", "attach", "--noMount", image])?;
     let (disk, partition) = attached_disk(&attached)
         .ok_or_else(|| format!("not a disk with one partition: {attached}"))?;
@@ -370,30 +343,34 @@ fn open_protected(
                 only_ours(Path::new(&node), uid)?;
             }
         }
+        let raw = PathBuf::from(format!("/dev/r{}", name(disk)));
+        if needs_repair {
+            // Disk Arbitration would repair it before the mount, with zeros in place of the folders. Only we can open the
+            // nodes, and the guard refuses every mount, so here the disk can show everything.
+            // Again if need be, as macOS looks at a new disk too and keeps it busy for a moment.
+            let raw_partition = format!("/dev/r{}", name(partition));
+            retry(|| run(FSCK_EXFAT, &["-y", &raw_partition]).map(drop))?;
+            lock(served).device().withhold_files()?;
+            wait_until_current(&raw, served, &BTreeSet::from([0, 1]))?;
+        }
         let started = Instant::now();
-        let (uid, gid) = (uid.to_string(), gid.to_string());
-        // Without `sync` a file's directory entry comes later than a full fsync of the file.
-        let options = "nobrowse,nodev,nosuid,sync";
-        let how = ["-o", options, "-u", &uid, "-g", &gid];
-        run(
-            MOUNT_EXFAT,
-            &[&how[..], &["-m", "700", partition, folder]].concat(),
-        )?;
+        guard.mount(&name(partition), folder)?;
         let mounted = Instant::now();
-        close();
-        wait_until_hidden(
-            &PathBuf::from(format!("/dev/r{}", name(partition))),
-            Path::new(image),
-            Path::new(folder),
-        )?;
+        lock(served).device().close();
+        // The boot region is in the first two units, as a partition starts within the first.
+        wait_until_current(&raw, served, &BTreeSet::from([0, 1]))?;
+        let hidden = Instant::now();
+        let withheld = lock(served).device().show_files()?;
+        wait_until_current(&raw, served, &withheld)?;
         guard.check()?;
         if disk_at(&run(MOUNT, &[])?, Path::new(folder)) != Some(disk) {
             return Err("the volume is not at its folder".into());
         }
         eprintln!(
-            "protected: mounted after {} ms, hidden after {} ms",
+            "protected: mounted after {} ms, hidden after {} ms, files after {} ms",
             (mounted - started).as_millis(),
-            mounted.elapsed().as_millis()
+            (hidden - mounted).as_millis(),
+            hidden.elapsed().as_millis()
         );
         Ok(())
     };
@@ -407,28 +384,34 @@ fn open_protected(
     Ok((attached, guard))
 }
 
-/// Waits until the first sector of the partition `raw` reads as zeros. The layers between the device and the server may
-/// answer from a cache.
-///
-/// `diskutil image attach` keeps what it read until that is written. The mount writes the boot sector to mark the volume
-/// as in use, but not after a crash, when it still is so marked. A change of a file does it then.
-fn wait_until_hidden(raw: &Path, image: &Path, folder: &Path) -> io::Result<()> {
-    let started = Instant::now();
-    retry(|| {
-        if started.elapsed() > Duration::from_millis(100) {
-            let stir = folder.join(".shared-vault-opening");
-            fs::File::create(&stir)?.sync_all()?;
-            fs::remove_file(&stir)?;
+/// Waits until the disk `raw` gives in `units` what the server gives now, and not what macOS cached before.
+fn wait_until_current(
+    raw: &Path,
+    served: &Mutex<VaultDisk>,
+    units: &BTreeSet<u64>,
+) -> io::Result<()> {
+    let mut raw = fs::File::open(raw)?;
+    let mut to_read = units.clone();
+    to_read.extend(0..UNITS_TO_FORGET);
+    let deadline = Instant::now() + END_TIMEOUT;
+    // The volume may be written between the two reads, so a difference only means to look again.
+    loop {
+        let mut current = true;
+        for &unit in &to_read {
+            let offset = unit * UNIT_BYTES;
+            let now = |served| lock(served).read(offset, UNIT_BYTES as usize);
+            let mut seen = vec![0; now(served)?.len()];
+            raw.seek(SeekFrom::Start(offset))?;
+            raw.read_exact(&mut seen)?;
+            current &= !units.contains(&unit) || seen == now(served)?;
         }
-        // An open has the NFS client ask whether the image changed, and drop what it cached.
-        fs::File::open(image)?;
-        let mut sector = [0; 512];
-        fs::File::open(raw)?.read_exact(&mut sector)?;
-        match sector == [0; 512] {
-            true => Ok(()),
-            false => Err(io::Error::other("the boot sector can still be read")),
+        if current {
+            return Ok(());
         }
-    })
+        if Instant::now() > deadline {
+            return Err(io::Error::other("macOS keeps an old state of the disk"));
+        }
+    }
 }
 
 /// Repeats `attempt` until it works or `END_TIMEOUT` has passed.

@@ -5,6 +5,8 @@ mod block;
 #[cfg(any(target_os = "macos", test))]
 mod disk_file;
 #[cfg(any(target_os = "macos", test))]
+mod exfat_metadata;
+#[cfg(any(target_os = "macos", test))]
 mod guarded_disk;
 mod image;
 #[cfg(target_os = "macos")]

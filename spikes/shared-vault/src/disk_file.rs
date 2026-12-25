@@ -37,7 +37,7 @@ impl<D: BlockDevice> DiskFile<D> {
         Ok(sectors)
     }
 
-    /// Writes all of `bytes` at `offset`, or fails if they reach past the end of the disk.
+    /// Writes all of `bytes`, whole sectors, at `offset`, or fails if they reach past the end of the disk.
     pub fn write(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
         let end = offset
             .checked_add(bytes.len() as u64)
@@ -51,15 +51,14 @@ impl<D: BlockDevice> DiskFile<D> {
         if bytes.is_empty() {
             return Ok(());
         }
-        let whole_sectors = offset.is_multiple_of(SECTOR) && end.is_multiple_of(SECTOR);
-        if whole_sectors {
-            return self.disk.write_blocks(offset / SECTOR, bytes);
+        // Never completed with what a read gives, as that can be withheld from the reader.
+        if !offset.is_multiple_of(SECTOR) || !end.is_multiple_of(SECTOR) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} bytes at {offset} are not whole sectors", bytes.len()),
+            ));
         }
-        let first = offset / SECTOR;
-        let mut sectors = self.read_sectors(first, end.div_ceil(SECTOR) - first)?;
-        let start = (offset - first * SECTOR) as usize;
-        sectors[start..start + bytes.len()].copy_from_slice(bytes);
-        self.disk.write_blocks(first, &sectors)
+        self.disk.write_blocks(offset / SECTOR, bytes)
     }
 
     pub fn flush(&mut self) -> io::Result<()> {
@@ -136,20 +135,14 @@ mod tests {
     }
 
     #[test]
-    fn writes_any_byte_range_and_leaves_the_rest() {
-        for (offset, len) in [
-            (0, 2048),
-            (512, 512),
-            (1, 1),
-            (500, 600),
-            (511, 2),
-            (1537, 511),
-        ] {
-            let (mut bytes, mut disk) = numbered();
-            disk.write(offset as u64, &vec![0xee; len]).unwrap();
-            bytes[offset..offset + len].fill(0xee);
-            assert_eq!(disk.device().bytes, bytes, "{len} bytes at {offset}");
+    fn writes_whole_sectors_only() {
+        let (mut bytes, mut disk) = numbered();
+        disk.write(512, &[0xee; 1024]).unwrap();
+        bytes[512..1536].fill(0xee);
+        for (offset, len) in [(1, 1), (500, 600), (512, 100), (1537, 511)] {
+            assert!(disk.write(offset, &vec![0xaa; len]).is_err());
         }
+        assert_eq!(disk.device().bytes, bytes);
     }
 
     #[test]

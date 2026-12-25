@@ -1,9 +1,9 @@
 //! A filesystem with one file, `disk.img`: the unlocked vault as a raw disk.
 
 use std::ffi::OsStr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::io::ErrorKind;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use fuser::{
     AccessFlags, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation,
@@ -19,6 +19,8 @@ pub const IMAGE_NAME: &str = "disk.img";
 const IMAGE: INodeNo = INodeNo(2);
 /// Accounts of people start here; below are root and the services of macOS.
 const FIRST_ACCOUNT: u32 = 500;
+/// For a write that comes before the volume is known to be the owner's.
+const LONGEST_WAIT: Duration = Duration::from_secs(5);
 const TTL: Duration = Duration::from_secs(1);
 
 pub type VaultDisk = DiskFile<GuardedDisk<EncryptedDevice>>;
@@ -41,12 +43,12 @@ pub struct DiskFs {
     pub size: u64,
     pub uid: u32,
     pub gid: u32,
-    /// Always the same while the vault is being opened, so that the client keeps its cache.
+    /// Always the same, so that the client keeps its cache, unless `always_changed`.
     pub modified: SystemTime,
-    /// The boot region is hidden, so the client must not answer from its cache: the image changes all the time.
-    /// Once is not enough. The client takes a change that comes with the reply to a write for its own, and each write
-    /// of the volume's flags puts the real boot sector in the cache again.
-    pub closed: Arc<AtomicBool>,
+    /// What the image shows changes without a write, so the client must not answer from its cache. Once is not enough. The
+    /// client takes a change that comes with the reply to a write for its own, and each write of the volume's flags puts
+    /// the real boot sector in the cache again.
+    pub always_changed: bool,
     /// Lets every account in, to show what the protection is for.
     pub open_to_all: bool,
 }
@@ -61,7 +63,7 @@ impl DiskFs {
         if self.open_to_all {
             perm |= (perm >> 3) | (perm >> 6);
         }
-        let modified = match self.closed.load(Ordering::SeqCst) {
+        let modified = match self.always_changed {
             true => SystemTime::now(),
             false => self.modified,
         };
@@ -117,6 +119,32 @@ impl DiskFs {
             Errno::EIO
         })
     }
+}
+
+/// Writes once the volume is known to be the owner's, without holding up the requests that this depends on.
+fn write_later(disk: UnlockedDisk, offset: u64, data: Vec<u8>, reply: ReplyWrite) {
+    std::thread::spawn(move || {
+        let deadline = Instant::now() + LONGEST_WAIT;
+        loop {
+            let written = match disk.get() {
+                Some(disk) => disk
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .write(offset, &data),
+                None => Err(ErrorKind::NotConnected.into()),
+            };
+            match written {
+                Ok(()) => return reply.written(data.len() as u32),
+                Err(e) if e.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => {
+                    eprintln!("a write that had to wait failed: {e}");
+                    return reply.error(Errno::EIO);
+                }
+            }
+        }
+    });
 }
 
 impl Filesystem for DiskFs {
@@ -216,8 +244,13 @@ impl Filesystem for DiskFs {
             return reply.error(Errno::EACCES);
         }
         self.count(|requests| requests.writes += 1);
-        match self.with_disk(ino, |disk| disk.write(offset, data)) {
-            Ok(()) => reply.written(data.len() as u32),
+        let written = self.with_disk(ino, |disk| match disk.write(offset, data) {
+            Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(false),
+            written => written.map(|()| true),
+        });
+        match written {
+            Ok(true) => reply.written(data.len() as u32),
+            Ok(false) => write_later(Arc::clone(&self.disk), offset, data.to_vec(), reply),
             Err(e) => reply.error(e),
         }
     }
