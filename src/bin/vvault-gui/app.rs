@@ -1,8 +1,8 @@
 //! Connects the window's parts: worker events into the view state, clicks into worker commands.
 
 use eframe::egui::{self, ViewportCommand};
-use rsvault::ops;
-use rsvault::ui::theme;
+use vvault::ops;
+use vvault::ui::theme;
 
 use crate::dialog::{self, Choice};
 use crate::main_screen::{self, Click};

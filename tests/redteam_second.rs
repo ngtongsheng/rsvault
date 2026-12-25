@@ -11,11 +11,11 @@ use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
-use rsvault::block::BlockDevice;
-use rsvault::iscsi::chap::Chap;
-use rsvault::iscsi::pdu::{BHS_LEN, Pdu, opcode};
-use rsvault::iscsi::{bind_loopback, serve, text};
-use rsvault::vault::{self, Fill, KdfParams, VaultError};
+use vvault::block::BlockDevice;
+use vvault::iscsi::chap::Chap;
+use vvault::iscsi::pdu::{BHS_LEN, Pdu, opcode};
+use vvault::iscsi::{bind_loopback, serve, text};
+use vvault::vault::{self, Fill, KdfParams, VaultError};
 use zeroize::Zeroizing;
 
 /// A path under the temp dir, removed on drop.
@@ -23,7 +23,7 @@ struct TempPath(PathBuf);
 
 impl TempPath {
     fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("rsvault-{name}-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("vvault-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         let _ = fs::remove_file(&path);
         Self(path)
@@ -86,7 +86,7 @@ fn login_is_answered(port: u16) -> bool {
 /// own initiator is then dropped. Secure behaviour: a new login is still answered.
 #[test]
 fn rt_12_silent_connections_do_not_lock_out_the_initiator() {
-    const IQN: &str = "iqn.2026-12.local.rsvault:held";
+    const IQN: &str = "iqn.2026-12.local.vvault:held";
     /// The most connections v0.3.0 serves at once.
     const HELD: usize = 16;
 
@@ -164,7 +164,7 @@ fn rt_15_winget_manifests_name_the_release_they_are_filled_from() {
     fs::create_dir_all(&dir.0).unwrap();
     let sums = dir.0.join("SHA256SUMS");
     let hash = "ab".repeat(32);
-    fs::write(&sums, format!("{hash}  rsvault-{VERSION}-x86_64.msi\n")).unwrap();
+    fs::write(&sums, format!("{hash}  vvault-{VERSION}-x86_64.msi\n")).unwrap();
     let filled = dir.0.join("filled");
 
     let powershell = Path::new(&std::env::var_os("SystemRoot").unwrap())
@@ -192,7 +192,7 @@ fn rt_15_winget_manifests_name_the_release_they_are_filled_from() {
             "RT-15: a filled manifest names another version:\n{text}"
         );
         if text.contains("InstallerUrl:") {
-            assert!(text.contains(&format!("/v{VERSION}/rsvault-{VERSION}-x86_64.msi")));
+            assert!(text.contains(&format!("/v{VERSION}/vvault-{VERSION}-x86_64.msi")));
             assert!(text.contains(&hash.to_uppercase()));
         }
         manifests += 1;
@@ -205,12 +205,12 @@ fn rt_15_winget_manifests_name_the_release_they_are_filled_from() {
 /// in.
 mod rt_12_flood {
     use super::*;
-    use rsvault::iscsi::chap;
     use std::collections::VecDeque;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use vvault::iscsi::chap;
 
-    const IQN: &str = "iqn.2026-12.local.rsvault:flooded";
+    const IQN: &str = "iqn.2026-12.local.vvault:flooded";
     const KEY: &str = "service-only-key";
     const LOGINS: usize = 20;
     /// As many as the target keeps waiting.

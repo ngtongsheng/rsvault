@@ -11,9 +11,9 @@ use zeroize::Zeroizing;
 
 use cli::{Cli, Command};
 use output::{Outcome, StatusResult, VaultState, VaultSummary};
-use rsvault::ops::{self, NewVault, State};
-use rsvault::vault::Fill;
-use rsvault::{Error, ErrorKind};
+use vvault::ops::{self, NewVault, State};
+use vvault::vault::Fill;
+use vvault::{Error, ErrorKind};
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -54,7 +54,7 @@ fn main() -> ExitCode {
             group_sid,
             user_sid,
         } => {
-            return hidden(rsvault::run_service(&group_sid, user_sid.as_deref()));
+            return hidden(vvault::run_service(&group_sid, user_sid.as_deref()));
         }
     };
     match outcome {
@@ -112,7 +112,7 @@ fn pick_registry_vault(
     }
     if vaults.is_empty() {
         return Err(Error::other(
-            "no vaults; create one with: rsvault create <name>",
+            "no vaults; create one with: vvault create <name>",
         ));
     }
     let labels: Vec<String> = vaults
@@ -318,7 +318,7 @@ fn status(interactive: console::Interactive) -> Result<Outcome, Error> {
     if statuses.is_empty() {
         return Ok(Outcome::Status(StatusResult {
             vaults: Vec::new(),
-            human: "no vaults; create one with: rsvault create <name>\n".to_owned(),
+            human: "no vaults; create one with: vvault create <name>\n".to_owned(),
         }));
     }
     let mut vaults = Vec::new();

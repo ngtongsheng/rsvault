@@ -53,8 +53,7 @@ mod tests {
 
     #[test]
     fn rt_02_ports_survive_a_restart_until_removed() {
-        let path =
-            std::env::temp_dir().join(format!("rsvault-test-{}-portals", std::process::id()));
+        let path = std::env::temp_dir().join(format!("vvault-test-{}-portals", std::process::id()));
         let _ = fs::remove_file(&path);
         let list = PortalList::new(path.clone());
         assert!(list.ports().unwrap().is_empty());

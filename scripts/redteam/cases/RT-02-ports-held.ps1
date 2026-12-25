@@ -2,7 +2,7 @@
 # Accounts: members=1 outsiders=1
 # Expect: SAFE
 #
-# An outsider account (not in rsvault Users) listens on 127.0.0.1:3260-3269, the ports rsvault used up to v0.3.0, while a
+# An outsider account (not in vvault Users) listens on 127.0.0.1:3260-3269, the ports vvault used up to v0.3.0, while a
 # member turns a vault on. SAFE only if all ten were held at that time and the vault still came on.
 param([hashtable]$Rig)
 

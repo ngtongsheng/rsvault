@@ -1,7 +1,7 @@
 //! The switch and the grid of options.
 
 use eframe::egui::Ui;
-use rsvault::ui::{Caption, OptionGrid, Segmented, sizes};
+use vvault::ui::{Caption, OptionGrid, Segmented, sizes};
 
 use crate::live_and_disabled;
 

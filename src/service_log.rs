@@ -68,7 +68,7 @@ mod tests {
     use super::*;
 
     fn folder(name: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!("rsvault-test-{}-{name}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("vvault-test-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         path
     }

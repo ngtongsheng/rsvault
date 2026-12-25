@@ -21,11 +21,11 @@ use crate::Error;
 use crate::ipc::{self, OnVault, Request, Response};
 use crate::registry::{self, Registry, VaultEntry};
 
-/// `%USERPROFILE%\rsvault`: default folder for vault files and mount folders.
+/// `%USERPROFILE%\vvault`: default folder for vault files and mount folders.
 pub fn default_folder() -> Result<PathBuf, Error> {
     let home = std::env::var_os("USERPROFILE")
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "USERPROFILE is not set"))?;
-    Ok(PathBuf::from(home).join("rsvault"))
+    Ok(PathBuf::from(home).join("vvault"))
 }
 
 pub fn validate_name(name: &str) -> Result<(), Error> {

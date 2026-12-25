@@ -1,4 +1,4 @@
-//! Named vaults in `%APPDATA%\rsvault\vaults.toml`: name, vault file, mount folder, optional drive letter.
+//! Named vaults in `%APPDATA%\vvault\vaults.toml`: name, vault file, mount folder, optional drive letter.
 //! Paths only; no secrets ever go in this file.
 
 use std::collections::HashSet;
@@ -60,10 +60,10 @@ impl From<io::Error> for RegistryError {
     }
 }
 
-/// `%APPDATA%\rsvault`: the registry and per-vault run files live here.
+/// `%APPDATA%\vvault`: the registry and per-vault run files live here.
 pub fn app_dir() -> io::Result<PathBuf> {
     std::env::var_os("APPDATA")
-        .map(|dir| PathBuf::from(dir).join("rsvault"))
+        .map(|dir| PathBuf::from(dir).join("vvault"))
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "APPDATA is not set"))
 }
 
@@ -324,8 +324,7 @@ drive = "R"
 
     #[test]
     fn save_writes_to_the_folder_it_was_loaded_from() {
-        let dir =
-            std::env::temp_dir().join(format!("rsvault-test-{}-registry", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("vvault-test-{}-registry", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let mut registry = Registry::load_from(&dir).unwrap();
         registry.add(entry("a")).unwrap();

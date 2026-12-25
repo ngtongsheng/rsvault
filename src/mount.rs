@@ -481,7 +481,7 @@ mod tests {
     impl TempDir {
         fn new(name: &str) -> Self {
             let path =
-                std::env::temp_dir().join(format!("rsvault-test-{}-{name}", std::process::id()));
+                std::env::temp_dir().join(format!("vvault-test-{}-{name}", std::process::id()));
             let _ = fs::remove_dir_all(&path);
             fs::create_dir_all(&path).unwrap();
             // The temp dir may be given by a short (8.3) name, which the check refuses.
@@ -692,18 +692,18 @@ mod tests {
     #[test]
     fn rt_14_only_unknown_sessions_of_ours_are_stale() {
         let connected = owned(&[
-            "iqn.2026-12.local.rsvault:photos",
-            "iqn.2026-12.local.rsvault:00112233445566aa",
-            "iqn.2026-12.local.rsvault:00112233445566bb",
-            "iqn.2026-12.local.rsvault:photos",
+            "iqn.2026-12.local.vvault:photos",
+            "iqn.2026-12.local.vvault:00112233445566aa",
+            "iqn.2026-12.local.vvault:00112233445566bb",
+            "iqn.2026-12.local.vvault:photos",
             "iqn.1991-05.com.microsoft:other",
         ]);
-        let known = owned(&["iqn.2026-12.local.rsvault:00112233445566aa"]);
+        let known = owned(&["iqn.2026-12.local.vvault:00112233445566aa"]);
         assert_eq!(
             stale_targets(connected, &known),
             [
-                "iqn.2026-12.local.rsvault:00112233445566bb",
-                "iqn.2026-12.local.rsvault:photos"
+                "iqn.2026-12.local.vvault:00112233445566bb",
+                "iqn.2026-12.local.vvault:photos"
             ]
         );
     }

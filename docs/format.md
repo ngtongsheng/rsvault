@@ -47,18 +47,18 @@ backup is a byte-identical copy, not a second wrap with its own salt and nonce, 
   so an intact vault costs one key derivation for a wrong password instead of two.
 
 Any future rewrap (password change) must write both copies identically, with a sync between them, so the
-backup never holds an older wrap. rsvault has no rewrap today.
+backup never holds an older wrap. Vault has no rewrap today.
 
 Unlock reads both copies, then:
 
 1. Runs the checks below on the primary. If they pass, the vault opens from it.
 2. If the primary fails any check up to and including the AEAD tag, and the backup bytes differ from the
    primary's, runs the same checks on the backup. If they pass, the vault opens and the user is warned that the
-   primary is damaged ("warning: the primary vault header is damaged ..." after `rsvault on`). Unlock never
+   primary is damaged ("warning: the primary vault header is damaged ..." after `vvault on`). Unlock never
    rewrites the primary.
 3. Both failing gives one error: "wrong password, or the vault header was modified" if the backup reached a
    failing tag, otherwise the primary's error. So a wrong password gives the shared error whether or not the
-   primary is damaged, and a file with both copies zeroed gives "not an rsvault file", as a zeroed header did
+   primary is damaged, and a file with both copies zeroed gives "not a vvault file", as a zeroed header did
    before the backup existed.
 
 Cost of a wrong password: one Argon2id run on an intact vault; two when the primary is damaged in its
@@ -73,7 +73,7 @@ Checks run in this order on each header copy (steps 1-6), then once on the file 
 has its own error, so the user is not told "wrong password" when the password is not the problem.
 
 1. Magic: `RSVAULT1` gives "unsupported vault format version 1, recreate the vault" (version 1 vaults are not
-   read); any other value gives "not an rsvault file".
+   read); any other value gives "not a vvault file".
 2. Format version not `2`: "unsupported vault format version N, recreate the vault".
 3. Factor not `0`: unsupported factor error.
 4. guest_fs or adapter code unknown: corrupt header error.
@@ -92,7 +92,7 @@ tag. A flip anywhere from byte 25 on gives the same error as a wrong password.
 3. Wrapped key = XChaCha20-Poly1305(KEK, nonce, master key, associated data = header bytes 0..97).
 
 A wrong password and a tampered header give the same error: the tag does not verify. A password change would only
-rewrap the master key, with no re-encryption of data; rsvault has no password change today.
+rewrap the master key, with no re-encryption of data; Vault has no password change today.
 
 Before running Argon2id, unlock rejects parameters outside m_cost <= 256 MiB, 1 <= t_cost <= 3,
 1 <= p_cost <= 4 (the costs every release has written) so a crafted header cannot make unlock allocate or spin without bound.

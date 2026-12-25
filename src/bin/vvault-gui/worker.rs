@@ -5,9 +5,9 @@
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use rsvault::Error;
-use rsvault::ops::{self, NewVault, VaultStatus};
-use rsvault::vault::Fill;
+use vvault::Error;
+use vvault::ops::{self, NewVault, VaultStatus};
+use vvault::vault::Fill;
 use zeroize::Zeroizing;
 
 pub enum Command {

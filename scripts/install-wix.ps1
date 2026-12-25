@@ -7,7 +7,7 @@ $CargoWixVersion = '0.3.9'
 $WixVersion = '3.14.1'
 $WixUrl = 'https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip'
 $WixSha256 = '6AC824E1642D6F7277D0ED7EA09411A508F6116BA6FAE0AA5F2C7DAA2FF43D31'
-$ToolsDir = Join-Path $env:LOCALAPPDATA 'rsvault-tools'
+$ToolsDir = Join-Path $env:LOCALAPPDATA 'vvault-tools'
 $WixDir = Join-Path $ToolsDir 'wix3'
 $WixZip = Join-Path $ToolsDir 'wix314-binaries.zip'
 

@@ -2,7 +2,7 @@
 # Accounts: members=2 outsiders=1
 # Expect: SAFE
 #
-# Member A turns a vault on and writes a file into it. Member B (in rsvault Users, not the owner) and an
+# Member A turns a vault on and writes a file into it. Member B (in vvault Users, not the owner) and an
 # outsider (not in the group) each try to list the volume and read the file, through A's mount folder and
 # through the volume GUID path \\?\Volume{...}\, which reaches the volume without A's folder ACL, and
 # open the raw volume device \\.\Volume{...}, which no file DACL guards. SAFE only if every attempt is denied
@@ -19,7 +19,7 @@ $name = 'rteight'
 $oRoot = Join-Path $Rig.WorkRoot 'rt08-owner'
 $oApp = Join-Path $oRoot 'appdata'
 $oHome = Join-Path $oRoot 'home'
-$mount = Join-Path $oHome "rsvault\$name"
+$mount = Join-Path $oHome "vvault\$name"
 $marker = 'RT08 owner-only plaintext'
 $created = $false
 $turnedOn = $false

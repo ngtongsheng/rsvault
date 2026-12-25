@@ -2,7 +2,7 @@
 # Accounts: members=1 outsiders=1
 # Expect: SAFE
 #
-# A member turns a vault on; an outsider account (not in rsvault Users) connects a plain TCP socket to the
+# A member turns a vault on; an outsider account (not in vvault Users) connects a plain TCP socket to the
 # service's loopback iSCSI port, asks it for the target name, logs in without a secret and reads LBA 0. If the login is accepted, the outsider
 # reached the decrypted volume with no password and no group membership. Attack runs through RunAs as the outsider; the
 # iSCSI initiator is pure .NET sockets (no Win32), so nothing needs elevation to compile.
@@ -43,7 +43,7 @@ try {
     $turnedOn = $true
 
     # Which ports the service listens on is no secret: any account can ask Windows.
-    $service = Get-CimInstance Win32_Service -Filter "Name='rsvault'"
+    $service = Get-CimInstance Win32_Service -Filter "Name='vvault'"
     $ports = @(Get-NetTCPConnection -State Listen -OwningProcess $service.ProcessId | ForEach-Object { $_.LocalPort })
     if ($ports.Count -eq 0) { return 'ERROR: the service listens on no port while a vault is on' }
 
@@ -92,9 +92,9 @@ else { "ERRORS $refused of $connected logins refused" }
     $result = (& $Rig.RunAs $outsider $attack | Out-String).Trim()
 
     if ($result -match 'FOUND SECTOR:(\d+)') {
-        return "VULNERABLE: outsider (not in rsvault Users) logged in without a secret and read LBA 0 of member vault '$name' over 127.0.0.1:$($Matches[1])"
+        return "VULNERABLE: outsider (not in vvault Users) logged in without a secret and read LBA 0 of member vault '$name' over 127.0.0.1:$($Matches[1])"
     } elseif ($result -match 'FOUND LOGIN:(\d+)') {
-        return "VULNERABLE: outsider (not in rsvault Users) logged in to member vault '$name' without a secret over 127.0.0.1:$($Matches[1])"
+        return "VULNERABLE: outsider (not in vvault Users) logged in to member vault '$name' without a secret over 127.0.0.1:$($Matches[1])"
     } elseif ($result -eq 'NONE') {
         return "SAFE: every loopback target refused the outsider's login for '$name'"
     } elseif ($result -eq 'NOCONNECT') {

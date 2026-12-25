@@ -1,6 +1,6 @@
-//! CLI-to-service protocol over the named pipe `\\.\pipe\rsvault`: one JSON line per request and per reply.
+//! CLI-to-service protocol over the named pipe `\\.\pipe\vvault`: one JSON line per request and per reply.
 //!
-//! The pipe's DACL admits only SYSTEM, the local group `rsvault Users` and the user who installed rsvault; the
+//! The pipe's DACL admits only SYSTEM, the local group `vvault Users` and the user who installed vvault; the
 //! service checks each client again (see `service.rs`), and the CLI checks that the pipe is served by the installed service before it
 //! sends a password, so another user cannot squat the pipe name and collect passwords.
 
@@ -24,7 +24,7 @@ use crate::registry;
 use crate::service;
 use crate::{Error, ErrorKind};
 
-pub const PIPE: &str = r"\\.\pipe\rsvault";
+pub const PIPE: &str = r"\\.\pipe\vvault";
 /// A request is a name and a password; anything near this size is not ours.
 const MAX_MESSAGE: usize = 64 << 10;
 /// The pipe's outgoing buffer holds the largest reply, so writing one does not wait for the client.
@@ -53,7 +53,7 @@ pub type Client = DuplexPipeStream<pipe_mode::Bytes>;
 pub enum Request {
     On {
         name: String,
-        /// The client's own `%APPDATA%\rsvault`, read under the client's impersonation.
+        /// The client's own `%APPDATA%\vvault`, read under the client's impersonation.
         app_dir: PathBuf,
         password: Zeroizing<String>,
     },
@@ -190,7 +190,7 @@ fn validate_user_sid(sid: &str) -> Result<(), String> {
     }
 }
 
-/// Protected DACL: SYSTEM full control, the `rsvault Users` group [`MEMBER_ACCESS`], the installing user, if given, the
+/// Protected DACL: SYSTEM full control, the `vvault Users` group [`MEMBER_ACCESS`], the installing user, if given, the
 /// same as the group, nobody else.
 pub fn pipe_sddl(group_sid: &str, user_sid: Option<&str>) -> Result<String, String> {
     validate_sid(group_sid)?;
@@ -280,13 +280,13 @@ pub fn write_reply(client: &Client, response: &Response) -> io::Result<()> {
 
 /// CLI side: sends one request to the installed service and returns its reply.
 pub fn request(request: &Request) -> Result<Response, Error> {
-    let not_running = "the rsvault service is not running; install rsvault with the MSI installer";
+    let not_running = "the vvault service is not running; install vvault with the MSI installer";
     let service_pid = service::service_pid()?
         .ok_or_else(|| Error::new(ErrorKind::ServiceUnavailable, not_running))?;
     let unreachable = |e: io::Error| {
         Error::new(
             ErrorKind::ServiceUnavailable,
-            format!("cannot reach the rsvault service: {e}"),
+            format!("cannot reach the vvault service: {e}"),
         )
     };
     let stream = connect(PIPE).map_err(unreachable)?;
@@ -295,7 +295,7 @@ pub fn request(request: &Request) -> Result<Response, Error> {
         return Err(Error::new(
             ErrorKind::ServiceUnavailable,
             format!(
-                "{PIPE} is served by pid {server_pid}, not the rsvault service (pid {service_pid}); nothing sent"
+                "{PIPE} is served by pid {server_pid}, not the vvault service (pid {service_pid}); nothing sent"
             ),
         ));
     }
@@ -319,7 +319,7 @@ pub mod tests {
     use super::*;
     use interprocess::os::windows::named_pipe::{PipeListener, PipeListenerOptions};
 
-    const APP_DIR: &str = r"C:\Users\test\AppData\Roaming\rsvault";
+    const APP_DIR: &str = r"C:\Users\test\AppData\Roaming\vvault";
     const GROUP_SID: &str = "S-1-5-21-1-2-3-1001";
     const USER_SID: &str = "S-1-5-21-1-2-3-1002";
 
@@ -469,9 +469,9 @@ pub mod tests {
     fn rejects_a_relative_app_dir() {
         for app_dir in [
             "",
-            r"AppData\Roaming\rsvault",
-            r"\Users\test\AppData\Roaming\rsvault",
-            "appdata/rsvault",
+            r"AppData\Roaming\vvault",
+            r"\Users\test\AppData\Roaming\vvault",
+            "appdata/vvault",
         ] {
             let request = on_at("a", PathBuf::from(app_dir), "dummy");
             let why = request.validate().unwrap_err();
@@ -490,7 +490,7 @@ pub mod tests {
         case: &str,
         sddl: &str,
     ) -> (String, PipeListener<pipe_mode::Bytes, pipe_mode::Bytes>) {
-        let path = format!(r"\\.\pipe\rsvault-test-{case}-{}", std::process::id());
+        let path = format!(r"\\.\pipe\vvault-test-{case}-{}", std::process::id());
         let listener = PipeListenerOptions::new()
             .path(path.as_str())
             .security_descriptor(Some(security(sddl).unwrap()))

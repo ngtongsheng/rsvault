@@ -13,7 +13,7 @@ pub fn open(path: &Path) -> io::Result<()> {
         .map(|_| ())
 }
 
-const CLOSE_SCRIPT: &str = r#"$p=[IO.Path]::GetFullPath($env:RSVAULT_CLOSE_PATH).TrimEnd('\'); $sh=New-Object -ComObject Shell.Application; foreach($w in @($sh.Windows())){ try { $loc=$w.Document.Folder.Self.Path; if($loc -and ([IO.Path]::GetFullPath($loc).TrimEnd('\') -ieq $p)){ $w.Quit() } } catch {} }"#;
+const CLOSE_SCRIPT: &str = r#"$p=[IO.Path]::GetFullPath($env:VVAULT_CLOSE_PATH).TrimEnd('\'); $sh=New-Object -ComObject Shell.Application; foreach($w in @($sh.Windows())){ try { $loc=$w.Document.Folder.Self.Path; if($loc -and ([IO.Path]::GetFullPath($loc).TrimEnd('\') -ieq $p)){ $w.Quit() } } catch {} }"#;
 
 /// Asks Explorer's shell to close windows showing `path`. Failures are ignored: closing is a convenience.
 pub fn close(path: &Path) {
@@ -29,6 +29,6 @@ pub fn close(path: &Path) {
             "-Command",
             CLOSE_SCRIPT,
         ])
-        .env("RSVAULT_CLOSE_PATH", path)
+        .env("VVAULT_CLOSE_PATH", path)
         .output();
 }

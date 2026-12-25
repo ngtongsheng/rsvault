@@ -98,7 +98,7 @@ function Show([string]$path) {
         'F ' + [IO.File]::GetAccessControl($path, $owner).GetOwner($sid).Value + ' ' + $path
     }
 }
-Show $env:RSVAULT_LIST_PATH
+Show $env:VVAULT_LIST_PATH
 'END'
 ";
 
@@ -107,7 +107,7 @@ fn list_owners(folder: &Path) -> io::Result<String> {
     loop {
         let out = hidden_process::command(hidden_process::POWERSHELL)?
             .args(["-NoProfile", "-NonInteractive", "-Command", LIST_OWNERS])
-            .env("RSVAULT_LIST_PATH", folder)
+            .env("VVAULT_LIST_PATH", folder)
             .output()?;
         if out.status.success() {
             return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
@@ -166,7 +166,7 @@ mod tests {
     impl Folders {
         fn new(name: &str) -> Self {
             let base =
-                std::env::temp_dir().join(format!("rsvault-test-{}-{name}", std::process::id()));
+                std::env::temp_dir().join(format!("vvault-test-{}-{name}", std::process::id()));
             let _ = fs::remove_dir_all(&base);
             fs::create_dir_all(base.join("volume")).unwrap();
             fs::create_dir_all(base.join("outside")).unwrap();

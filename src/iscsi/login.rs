@@ -251,7 +251,7 @@ fn negotiate_min(offer: &str, ours: u32, slot: &mut u32) -> String {
 mod tests {
     use super::*;
 
-    const IQN: &str = "iqn.2026-12.local.rsvault:plain";
+    const IQN: &str = "iqn.2026-12.local.vvault:plain";
 
     fn keys(pairs: &[(&str, &str)]) -> Pairs {
         pairs.iter().map(|(k, v)| pair(k, v)).collect()

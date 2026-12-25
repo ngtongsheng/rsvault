@@ -1,7 +1,7 @@
 # Install-time tasks the MSI runs as SYSTEM (deferred custom actions):
-# install: create the rsvault Users group if absent, add the installing user, restrict allowed-user to both and grant
-# both in the service command line, and make the folder for the service's own files. Without -UserSid (a repair, or an install run as SYSTEM) only the group is granted.
-# uninstall: make sure the service and its folder are gone and remove the rsvault Users group.
+# install: create the vvault Users group if absent, add the installing user, restrict allowed-user to both and grant
+# both in the service command line, make the folder for the service's own files, and remove what rsvault left. Without -UserSid (a repair, or an install run as SYSTEM) only the group is granted.
+# uninstall: make sure the service and its folder are gone and remove the vvault Users group.
 # The CA's PowerShell is 32-bit (SystemFolder is SysWOW64 in the x64 package), so use .NET SID classes and
 # net.exe instead of the 64-bit-only LocalAccounts cmdlets.
 param(
@@ -14,10 +14,14 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-$GroupName = 'rsvault Users'
+$GroupName = 'vvault Users'
 $MarkerName = 'allowed-user'
-$ServiceName = 'rsvault'
+$ServiceName = 'vvault'
 $PrivateFolder = Join-Path $PSScriptRoot 'service'
+# The product's name up to v0.3.1.
+$OldGroupName = 'rsvault Users'
+# This PowerShell is 32-bit, where ProgramFiles is the x86 folder.
+$OldFolder = Join-Path $env:ProgramW6432 'rsvault'
 $SidPattern = '^S-1-\d{1,10}(?:-\d{1,10}){1,15}$'
 $NetExe = Join-Path $env:SystemRoot 'System32\net.exe'
 
@@ -39,8 +43,9 @@ function Get-AccountName {
 }
 
 # $null when the group does not exist. The computer name keeps a domain group of the same name out.
-function Get-VaultGroupSid {
-    $account = New-Object System.Security.Principal.NTAccount("$env:COMPUTERNAME\$GroupName")
+function Get-LocalGroupSid {
+    param([string]$Name)
+    $account = New-Object System.Security.Principal.NTAccount("$env:COMPUTERNAME\$Name")
     try {
         return $account.Translate([System.Security.Principal.SecurityIdentifier]).Value
     } catch [System.Security.Principal.IdentityNotMappedException] {
@@ -53,11 +58,21 @@ function New-VaultGroup {
     if ($LASTEXITCODE -ne 0) {
         throw "net localgroup failed creating '${GroupName}': $($createOutput -join ' ')"
     }
-    $sid = Get-VaultGroupSid
+    $sid = Get-LocalGroupSid -Name $GroupName
     if (-not $sid) {
         throw "local group '$GroupName' was not created"
     }
     return $sid
+}
+
+function Remove-LocalGroupIfPresent {
+    param([string]$Name)
+    if (Get-LocalGroupSid -Name $Name) {
+        $deleteOutput = & $NetExe localgroup $Name /delete 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            throw "net localgroup failed removing '${Name}': $($deleteOutput -join ' ')"
+        }
+    }
 }
 
 function Get-LocalGroupNames {
@@ -69,7 +84,7 @@ function Get-LocalGroupNames {
     return @($output | ForEach-Object { "$_" })
 }
 
-function Install-Rsvault {
+function Install-Vvault {
     if ($UserSid) {
         Assert-Sid -Value $UserSid -Name 'installing user SID'
     }
@@ -79,7 +94,7 @@ function Install-Rsvault {
         throw "marker file $marker is missing"
     }
 
-    $groupSid = Get-VaultGroupSid
+    $groupSid = Get-LocalGroupSid -Name $GroupName
     if (-not $groupSid) {
         $groupSid = New-VaultGroup
     }
@@ -91,6 +106,22 @@ function Install-Rsvault {
     Set-MarkerAccess -Path $marker -GroupSid $groupSid
     Set-PrivateFolder
     Set-ServiceCommandLine -GroupSid $groupSid
+    Remove-RsvaultLeftovers
+}
+
+# The upgrade has removed the rsvault product by now, but an uninstall that is part of an upgrade skips its own
+# clean-up: it keeps the group and the service's files, which vvault does not use. Other files in the folder stay.
+function Remove-RsvaultLeftovers {
+    Remove-LocalGroupIfPresent -Name $OldGroupName
+    foreach ($name in 'service', 'service.log') {
+        $path = Join-Path $OldFolder $name
+        if (Test-Path -LiteralPath $path) {
+            Remove-Item -LiteralPath $path -Recurse -Force
+        }
+    }
+    if ((Test-Path -LiteralPath $OldFolder) -and -not (Get-ChildItem -LiteralPath $OldFolder -Force)) {
+        Remove-Item -LiteralPath $OldFolder -Force
+    }
 }
 
 function Add-InstallingUser {
@@ -152,7 +183,7 @@ function Remove-PublicLog {
 # Through the service manager, which starts the service from its cached configuration, not from the registry.
 function Set-ServiceCommandLine {
     param([string]$GroupSid)
-    $commandLine = "`"$(Join-Path $PSScriptRoot 'rsvault.exe')`" service --group-sid $GroupSid"
+    $commandLine = "`"$(Join-Path $PSScriptRoot 'vvault.exe')`" service --group-sid $GroupSid"
     if ($UserSid) {
         $commandLine += " --user-sid $UserSid"
     }
@@ -166,7 +197,7 @@ function Set-ServiceCommandLine {
     }
 }
 
-function Uninstall-Rsvault {
+function Uninstall-Vvault {
     $service = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
     if ($service) {
         Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue
@@ -177,15 +208,10 @@ function Uninstall-Rsvault {
     if (Test-Path -LiteralPath $PrivateFolder) {
         Remove-Item -LiteralPath $PrivateFolder -Recurse -Force
     }
-    if (Get-VaultGroupSid) {
-        $deleteOutput = & $NetExe localgroup $GroupName /delete 2>&1
-        if ($LASTEXITCODE -ne 0) {
-            throw "net localgroup failed removing '${GroupName}': $($deleteOutput -join ' ')"
-        }
-    }
+    Remove-LocalGroupIfPresent -Name $GroupName
 }
 
 switch ($Mode) {
-    'install' { Install-Rsvault }
-    'uninstall' { Uninstall-Rsvault }
+    'install' { Install-Vvault }
+    'uninstall' { Uninstall-Vvault }
 }

@@ -3,11 +3,11 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
-use rsvault::ops::parse_size;
+use vvault::ops::parse_size;
 
 #[derive(Parser)]
 #[command(
-    name = "rsvault",
+    name = "vvault",
     version,
     about = "Password-locked vault files for Windows",
     arg_required_else_help = true
@@ -23,7 +23,7 @@ pub struct Cli {
 #[derive(Subcommand)]
 pub enum Command {
     /// Create a vault file and register it. Non-interactive (--json or no TTY) needs <name>, --size and
-    /// --password-stdin; the folder defaults to %USERPROFILE%\rsvault.
+    /// --password-stdin; the folder defaults to %USERPROFILE%\vvault.
     Create {
         /// Vault name: a-z, 0-9 and inner '-'. Required without a TTY; prompts when omitted interactively.
         name: Option<String>,
@@ -46,7 +46,7 @@ pub enum Command {
         #[arg(long)]
         password_stdin: bool,
     },
-    /// Unlock a vault and show it in Explorer (asks the rsvault service; no UAC prompt). Non-interactive
+    /// Unlock a vault and show it in Explorer (asks the vvault service; no UAC prompt). Non-interactive
     /// (--json or no TTY) needs <name> and --password-stdin and does not open Explorer.
     On {
         /// Vault name; prompts with a numbered list when omitted interactively.
@@ -80,7 +80,7 @@ pub enum Command {
     Service {
         #[arg(long)]
         group_sid: String,
-        /// The user who installed rsvault, admitted besides the group.
+        /// The user who installed vvault, admitted besides the group.
         #[arg(long)]
         user_sid: Option<String>,
     },

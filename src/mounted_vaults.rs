@@ -131,7 +131,7 @@ impl<T> MountedVaults<T> {
 fn stopping() -> Error {
     Error::new(
         ErrorKind::ServiceUnavailable,
-        "the rsvault service is stopping",
+        "the vvault service is stopping",
     )
 }
 

@@ -1,7 +1,7 @@
 //! What the dialogs of this window share: what the user chose, and the ids of their inputs.
 
 use eframe::egui::{self, Id};
-use rsvault::ui::{DialogEvent, forget_input};
+use vvault::ui::{DialogEvent, forget_input};
 
 /// The names of every text input a dialog can have.
 const INPUTS: [&str; 5] = ["password", "new-password", "repeat", "name", "size"];

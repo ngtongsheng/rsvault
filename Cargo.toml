@@ -1,13 +1,13 @@
 [package]
-name = "rsvault"
-version = "0.3.1"
+name = "vvault"
+version = "0.4.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "Password-locked vault file that mounts as a normal folder on Windows."
-repository = "https://github.com/ngtongsheng/rsvault"
+repository = "https://github.com/ngtongsheng/vvault"
 readme = "README.md"
 publish = false
-default-run = "rsvault"
+default-run = "vvault"
 
 [dependencies]
 aes = { version = "0.9.4", features = ["zeroize"] }

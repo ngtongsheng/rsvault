@@ -7,7 +7,7 @@ use std::process::{Command, Output, Stdio};
 
 use serde_json::Value;
 
-const BIN: &str = env!("CARGO_BIN_EXE_rsvault");
+const BIN: &str = env!("CARGO_BIN_EXE_vvault");
 const PASSWORD: &str = "dummy-pass";
 const NAME: &str = "t1";
 const CREATE_ARGS: &[&str] = &[
@@ -26,7 +26,7 @@ struct TempEnv {
 
 impl TempEnv {
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("rsvault-cli-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("vvault-cli-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create temp env");
         Self { dir }
@@ -43,7 +43,7 @@ impl TempEnv {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        self.command(args).output().expect("run rsvault")
+        self.command(args).output().expect("run vvault")
     }
 
     fn run_with_stdin(&self, args: &[&str], input: &str) -> Output {
@@ -53,18 +53,18 @@ impl TempEnv {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .expect("spawn rsvault");
+            .expect("spawn vvault");
         child
             .stdin
             .take()
             .expect("piped stdin")
             .write_all(input.as_bytes())
             .expect("write stdin");
-        child.wait_with_output().expect("wait for rsvault")
+        child.wait_with_output().expect("wait for vvault")
     }
 
     fn vault_file(&self, name: &str) -> PathBuf {
-        self.dir.join("rsvault").join(format!("{name}.rsv"))
+        self.dir.join("vvault").join(format!("{name}.rsv"))
     }
 
     fn create(&self) -> Output {
@@ -126,7 +126,7 @@ fn create_status_and_delete_lifecycle() {
     assert_eq!(created["file"], file.display().to_string());
     assert_eq!(
         created["mount"],
-        env.dir.join("rsvault").join(NAME).display().to_string()
+        env.dir.join("vvault").join(NAME).display().to_string()
     );
     assert!(file.is_file(), "vault file exists at {}", file.display());
 
@@ -141,7 +141,7 @@ fn create_status_and_delete_lifecycle() {
     assert_eq!(vault["file"], file.display().to_string());
     assert_eq!(
         vault["mount"],
-        format!("{}\\", env.dir.join("rsvault").join(NAME).display())
+        format!("{}\\", env.dir.join("vvault").join(NAME).display())
     );
     assert!(vault.get("state").is_some());
     assert!(vault.get("free_bytes").is_some());
@@ -202,7 +202,7 @@ fn unknown_vault_is_not_found() {
 fn non_tty_human_output_has_no_terminal_styles() {
     let env = TempEnv::new("human");
     let file = env.vault_file(NAME);
-    let mount = env.dir.join("rsvault").join(NAME);
+    let mount = env.dir.join("vvault").join(NAME);
 
     let create_args = [
         "create",

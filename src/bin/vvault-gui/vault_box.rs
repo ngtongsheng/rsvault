@@ -2,7 +2,7 @@
 
 use eframe::egui::accesskit::Role;
 use eframe::egui::{Align2, Id, Painter, Pos2, Rect, Response, Stroke, StrokeKind, Ui, vec2};
-use rsvault::ui::{Icon, IconButton, click_area, focus_ring, sizes, theme};
+use vvault::ui::{Icon, IconButton, click_area, focus_ring, sizes, theme};
 
 const MIN_HEIGHT: f32 = 130.0;
 /// From the outside of the box to its text.

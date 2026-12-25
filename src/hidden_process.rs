@@ -1,5 +1,5 @@
 //! Windows' own helper programs: started by full path, so no folder a search would look in can supply another program,
-//! and without a console window when the caller has none, such as `rsvault-gui`.
+//! and without a console window when the caller has none, such as `vvault-gui`.
 
 use std::io;
 use std::os::windows::process::CommandExt;

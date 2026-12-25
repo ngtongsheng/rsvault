@@ -1,7 +1,7 @@
 //! About: what this is, its version and license.
 
 use eframe::egui::{Key, Rect, Ui, UiBuilder, pos2, vec2};
-use rsvault::ui::{Button, InfoRow, PageTitle, sizes, theme};
+use vvault::ui::{Button, InfoRow, PageTitle, sizes, theme};
 
 use crate::main_screen::{action_rect, content_rect};
 

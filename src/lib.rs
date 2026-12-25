@@ -1,4 +1,4 @@
-//! rsvault library. Vault format (`vault`), the block device it exposes (`block`), the loopback iSCSI target
+//! vvault library. Vault format (`vault`), the block device it exposes (`block`), the loopback iSCSI target
 //! (`iscsi`), the vault operations (`ops`) behind every front end, and the components (`ui`) the window is built from.
 
 mod attachments;

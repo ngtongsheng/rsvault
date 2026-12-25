@@ -1,5 +1,5 @@
 //! Temporarily disables Windows auto-mounting new volumes around iSCSI attach, so a raw vault disk never gets a
-//! drive letter and the shell's "format the disk" prompt before rsvault formats it itself.
+//! drive letter and the shell's "format the disk" prompt before vvault formats it itself.
 
 use std::io;
 

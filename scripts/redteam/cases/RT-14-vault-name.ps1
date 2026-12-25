@@ -2,7 +2,7 @@
 # Accounts: members=1 outsiders=1
 # Expect: SAFE
 #
-# A member turns a vault on. An outsider account (not in rsvault Users) asks every port the service listens on for its
+# A member turns a vault on. An outsider account (not in vvault Users) asks every port the service listens on for its
 # target names, which needs no secret, and reads the serial numbers of all disks. SAFE only if the outsider saw the
 # target and the vault's disk and neither tells the vault's name.
 param([hashtable]$Rig)
@@ -39,7 +39,7 @@ try {
     $turnedOn = $true
 
     # Which ports the service listens on is no secret: any account can ask Windows.
-    $service = Get-CimInstance Win32_Service -Filter "Name='rsvault'"
+    $service = Get-CimInstance Win32_Service -Filter "Name='vvault'"
     $ports = @(Get-NetTCPConnection -State Listen -OwningProcess $service.ProcessId | ForEach-Object { $_.LocalPort })
     if ($ports.Count -eq 0) { return 'ERROR: the service listens on no port while a vault is on' }
 

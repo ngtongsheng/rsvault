@@ -1,6 +1,6 @@
 use super::*;
 use crate::create_form::{ShowAs, SizeUnit, Step};
-use rsvault::ErrorKind;
+use vvault::ErrorKind;
 
 const ON: State = State::On { free_bytes: None };
 

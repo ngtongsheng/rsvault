@@ -1,37 +1,37 @@
-# rsvault for agents
+# Vault for agents
 
-Drive `rsvault` without a human. Non-interactive commands use `--json` for machine output and stable exit codes;
+Drive `vvault` without a human. Non-interactive commands use `--json` for machine output and stable exit codes;
 `--password-stdin` supplies passwords, and `--yes` confirms deletion.
 
 ## Which command
 
 | Command | Use | Notes |
 |---|---|---|
-| `rsvault status --json` | List registered vaults and whether they are on | Safe to run anytime; no input needed. |
-| `rsvault create <name> --size 8M --password-stdin --json` | Create and register a vault | Non-interactive needs `<name>`, `--size` and `--password-stdin`. Optional: `--quick`, `--path`, `--mount`, `--drive`. |
-| `rsvault on <name> --password-stdin --json` | Unlock a vault and mount it | Needs the running rsvault service. Does not open Explorer with `--json` or no TTY. |
-| `rsvault off <name> --json` | Unmount a vault and stop serving it | Needs the running rsvault service. |
-| `rsvault delete <name> --yes --password-stdin --json` | Turn off, verify password, remove file, folder and registry entry | Destructive. Only when the owner asked. |
+| `vvault status --json` | List registered vaults and whether they are on | Safe to run anytime; no input needed. |
+| `vvault create <name> --size 8M --password-stdin --json` | Create and register a vault | Non-interactive needs `<name>`, `--size` and `--password-stdin`. Optional: `--quick`, `--path`, `--mount`, `--drive`. |
+| `vvault on <name> --password-stdin --json` | Unlock a vault and mount it | Needs the running vvault service. Does not open Explorer with `--json` or no TTY. |
+| `vvault off <name> --json` | Unmount a vault and stop serving it | Needs the running vvault service. |
+| `vvault delete <name> --yes --password-stdin --json` | Turn off, verify password, remove file, folder and registry entry | Destructive. Only when the owner asked. |
 
 All commands accept the global `--json` flag before or after the subcommand.
 
 ## Install
 
-rsvault has no self-install commands. On Windows the service, the local group `rsvault Users` and the marker file
+Vault has no self-install commands. On Windows the service, the local group `vvault Users` and the marker file
 ACL come from the per-machine MSI installer. Installing or uninstalling the MSI is an owner action (it needs UAC);
-agents do not run it. The release zip is a portable `rsvault.exe` without the service: `create` and `status` work,
-`on`, `off` and `delete` need the service installed by the MSI. Only members of `rsvault Users`
+agents do not run it. The release zip is a portable `vvault.exe` without the service: `create`, `status` and `delete` work,
+`on` and `off` need the service installed by the MSI. Only members of `vvault Users`
 and, from v0.1.3, the account that installed the MSI can use the service.
 
 ## Non-interactive rules
 
 - Interactive only when stdin is a TTY and `--json` is not set.
-- With `--json` or a non-TTY stdin, rsvault never prompts. Missing input fails with exit `7` and code
+- With `--json` or a non-TTY stdin, Vault never prompts. Missing input fails with exit `7` and code
   `input_needed`; the message names the missing argument or flag (`<name>`, `--size`, `--password-stdin`, `--yes`).
 - `--json` produces one JSON document on stdout for success, or one JSON error document on stderr; stdout is empty
   on error. Without `--json` output and errors are human text.
 - `--json` and non-TTY runs skip opening and closing Explorer.
-- `create` defaults the vault folder to `%USERPROFILE%\rsvault` when neither `--path` nor `--mount` is given.
+- `create` defaults the vault folder to `%USERPROFILE%\vvault` when neither `--path` nor `--mount` is given.
   Non-interactive `create` requires `--size`; there is no default size.
 - `create` with `--password-stdin` reads one password line and skips the repeat prompt. `--password-stdin` also works
   on a TTY.
@@ -47,16 +47,16 @@ PowerShell:
 
 ```powershell
 # secret-store is a placeholder for the owner's secret-store CLI.
-& secret-store read rsvault/t1 |
-  rsvault create t1 --size 8M --quick --password-stdin --json
+& secret-store read vvault/t1 |
+  vvault create t1 --size 8M --quick --password-stdin --json
 ```
 
 bash:
 
 ```bash
 # secret-store is a placeholder for the owner's secret-store CLI.
-secret-store read rsvault/t1 |
-  rsvault create t1 --size 8M --quick --password-stdin --json
+secret-store read vvault/t1 |
+  vvault create t1 --size 8M --quick --password-stdin --json
 ```
 
 ## JSON success shapes
@@ -64,12 +64,12 @@ secret-store read rsvault/t1 |
 Every success is one object on stdout with `"ok":true` and `"command"` set to the subcommand name.
 
 ```json
-{"ok":true,"command":"create","name":"t1","file":"C:\\Users\\me\\rsvault\\t1.rsv","mount":"C:\\Users\\me\\rsvault\\t1","drive":null,"size_bytes":8388608}
-{"ok":true,"command":"on","name":"t1","path":"C:\\Users\\me\\rsvault\\t1\\"}
+{"ok":true,"command":"create","name":"t1","file":"C:\\Users\\me\\vvault\\t1.rsv","mount":"C:\\Users\\me\\vvault\\t1","drive":null,"size_bytes":8388608}
+{"ok":true,"command":"on","name":"t1","path":"C:\\Users\\me\\vvault\\t1\\"}
 {"ok":true,"command":"off","name":"t1"}
 {"ok":true,"command":"delete","name":"t1"}
 {"ok":true,"command":"status","vaults":[]}
-{"ok":true,"command":"status","vaults":[{"name":"t1","state":"off","free_bytes":null,"file":"C:\\Users\\me\\rsvault\\t1.rsv","file_missing":false,"mount":"C:\\Users\\me\\rsvault\\t1\\"}]}
+{"ok":true,"command":"status","vaults":[{"name":"t1","state":"off","free_bytes":null,"file":"C:\\Users\\me\\vvault\\t1.rsv","file_missing":false,"mount":"C:\\Users\\me\\vvault\\t1\\"}]}
 ```
 
 Field details:
@@ -99,7 +99,7 @@ On error with `--json`, stderr gets exactly:
 | 2 | `usage` | Command-line usage error from argument parsing; clap prints its own text, not JSON. |
 | 3 | `not_found` | Unknown vault name or missing vault/file. |
 | 4 | `wrong_password` | Password did not unlock the vault (or the header was tampered with). |
-| 5 | `service_unavailable` | rsvault service is not running or its pipe cannot be reached. |
+| 5 | `service_unavailable` | vvault service is not running or its pipe cannot be reached. |
 | 6 | `conflict` | Vault already exists, is already on, mount folder is not empty, or duplicate registry entry. |
 | 7 | `input_needed` | Required input/flag missing in non-interactive mode, or empty `--password-stdin` input. |
 
@@ -113,7 +113,7 @@ On error with `--json`, stderr gets exactly:
 
 ## What needs the service
 
-- `on` and `off` need the rsvault service installed by the MSI and running; otherwise expect
+- `on` and `off` need the vvault service installed by the MSI and running; otherwise expect
   `service_unavailable` (exit `5`).
 - `status` works without the service but reports each vault's `state` as `unknown` and `free_bytes` as `null`.
 - `delete` asks the service to turn a vault off first; locally it deletes the file, mount folder and registry entry.

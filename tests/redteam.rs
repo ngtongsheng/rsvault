@@ -7,10 +7,10 @@ use std::io;
 use std::net::TcpStream;
 use std::thread;
 
-use rsvault::block::{BLOCK_SIZE, BlockDevice};
-use rsvault::iscsi::chap::Chap;
-use rsvault::iscsi::pdu::{FLAG_FINAL, Pdu, opcode};
-use rsvault::iscsi::{bind_loopback, serve, text};
+use vvault::block::{BLOCK_SIZE, BlockDevice};
+use vvault::iscsi::chap::Chap;
+use vvault::iscsi::pdu::{FLAG_FINAL, Pdu, opcode};
+use vvault::iscsi::{bind_loopback, serve, text};
 use zeroize::Zeroizing;
 
 /// A RAM-backed disk whose sector 0 holds a known marker.
@@ -64,7 +64,7 @@ fn read_data_in(stream: &mut TcpStream) -> Vec<u8> {
 #[test]
 fn rt_01_iscsi_data_plane_requires_authentication() {
     const SECRET: &[u8] = b"RT01 vault plaintext, no password was supplied";
-    const IQN: &str = "iqn.2026-12.local.rsvault:victim";
+    const IQN: &str = "iqn.2026-12.local.vvault:victim";
 
     let listener = bind_loopback(0).unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -118,10 +118,10 @@ fn rt_01_iscsi_data_plane_requires_authentication() {
 /// refused or never reach full feature phase, so no plaintext is read; the control proves the harness logs in.
 mod rt_01_variants {
     use super::*;
-    use rsvault::iscsi::chap;
+    use vvault::iscsi::chap;
 
     const SECRET: &[u8] = b"RT01 re-check plaintext";
-    const IQN: &str = "iqn.2026-12.local.rsvault:recheck";
+    const IQN: &str = "iqn.2026-12.local.vvault:recheck";
     const KEY: &str = "service-only-key";
     const SECURITY: u8 = 0;
     const OPERATIONAL: u8 = 1;
@@ -323,7 +323,7 @@ fn rt_12_oversized_login_is_refused_at_the_header() {
     use std::io::{Read, Write};
     use std::time::Duration;
 
-    const IQN: &str = "iqn.2026-12.local.rsvault:oversized";
+    const IQN: &str = "iqn.2026-12.local.vvault:oversized";
     let listener = bind_loopback(0).unwrap();
     let port = listener.local_addr().unwrap().port();
     let chap = Chap {
@@ -360,7 +360,7 @@ fn rt_03_data_area_detects_tampering() {
     use std::fs::{self, OpenOptions};
     use std::io::{Read, Seek, SeekFrom, Write};
 
-    use rsvault::vault::{self, Fill, KdfParams};
+    use vvault::vault::{self, Fill, KdfParams};
 
     const PASSWORD: &[u8] = b"dummy password";
     const KDF: KdfParams = KdfParams {
@@ -370,7 +370,7 @@ fn rt_03_data_area_detects_tampering() {
     };
     const DATA_OFFSET: u64 = 1 << 20;
 
-    let path = std::env::temp_dir().join(format!("rsvault-rt03-{}.rsv", std::process::id()));
+    let path = std::env::temp_dir().join(format!("vvault-rt03-{}.rsv", std::process::id()));
     let _ = fs::remove_file(&path);
     vault::create(&path, PASSWORD, 64, KDF, Fill::Sparse).unwrap();
 

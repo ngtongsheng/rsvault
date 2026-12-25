@@ -1,7 +1,7 @@
 //! "Show as": a folder, with the place it goes, or a drive letter.
 
 use eframe::egui::Ui;
-use rsvault::ui::{Caption, ErrorText, OptionGrid, PathField, Segmented, sizes};
+use vvault::ui::{Caption, ErrorText, OptionGrid, PathField, Segmented, sizes};
 
 use crate::create_form::{CreateForm, NO_FREE_LETTER, ShowAs};
 
@@ -50,7 +50,7 @@ mod tests {
 
     use eframe::egui::Context;
     use eframe::egui::accesskit::Role;
-    use rsvault::ui::theme;
+    use vvault::ui::theme;
 
     use super::*;
 

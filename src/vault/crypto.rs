@@ -290,7 +290,7 @@ mod tests {
         use std::fs::{self, OpenOptions};
         use std::path::Path;
 
-        let path = std::env::temp_dir().join(format!("rsvault-kdf-{}.rsv", std::process::id()));
+        let path = std::env::temp_dir().join(format!("vvault-kdf-{}.rsv", std::process::id()));
         let damaged = path.with_extension("damaged.rsv");
         let _ = fs::remove_file(&path);
         let cheap = KdfParams {

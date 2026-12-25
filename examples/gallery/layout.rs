@@ -1,8 +1,8 @@
 //! The dialog, the title bar, page titles and info rows.
 
 use eframe::egui::{Id, StrokeKind, Ui, UiBuilder, vec2};
-use rsvault::ui::theme::{self, Tone};
-use rsvault::ui::{
+use vvault::ui::theme::{self, Tone};
+use vvault::ui::{
     Alert, Caption, Dialog, DialogEvent, Icon, IconButton, InfoRow, PageTitle, StepBar, TextField,
     TitleBar, TitleBarEvent, forget_input, sizes,
 };

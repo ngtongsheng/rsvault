@@ -327,7 +327,7 @@ mod tests {
     #[test]
     fn restricts_a_folder_and_its_existing_files() {
         let me = crate::storage::process_owner_sid(process::id()).unwrap();
-        let root = std::env::temp_dir().join(format!("rsvault-test-{}-volume-acl", process::id()));
+        let root = std::env::temp_dir().join(format!("vvault-test-{}-volume-acl", process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("sub")).unwrap();
         let file = root.join("sub").join("f.txt");

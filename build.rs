@@ -1,4 +1,4 @@
-//! Puts the icon into `rsvault-gui.exe`: writes a Windows resource file, which the MSVC linker takes as input.
+//! Puts the icon into `vvault-gui.exe`: writes a Windows resource file, which the MSVC linker takes as input.
 //! Done here so that no resource compiler or extra crate is needed.
 
 use std::{env, fs, path::PathBuf};
@@ -29,7 +29,7 @@ fn main() {
 
     let path = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR")).join("vault.res");
     fs::write(&path, res).expect("write the resource file");
-    println!("cargo::rustc-link-arg-bin=rsvault-gui={}", path.display());
+    println!("cargo::rustc-link-arg-bin=vvault-gui={}", path.display());
 }
 
 /// Appends one resource with a numeric type and name, padded to the next 4-byte boundary.

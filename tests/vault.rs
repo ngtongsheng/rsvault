@@ -3,8 +3,8 @@
 use std::fs::{self, File, OpenOptions};
 use std::path::PathBuf;
 
-use rsvault::block::{BLOCK_SIZE, BlockDevice};
-use rsvault::vault::{self, Fill, KdfParams, VaultError};
+use vvault::block::{BLOCK_SIZE, BlockDevice};
+use vvault::vault::{self, Fill, KdfParams, VaultError};
 
 const PASSWORD: &[u8] = b"dummy password";
 const DATA_OFFSET: usize = 1 << 20;
@@ -39,7 +39,7 @@ impl TempVault {
 
     fn create_filled(name: &str, sectors: u64, kdf: KdfParams, fill: Fill) -> Self {
         let path =
-            std::env::temp_dir().join(format!("rsvault-test-{}-{name}.rsv", std::process::id()));
+            std::env::temp_dir().join(format!("vvault-test-{}-{name}.rsv", std::process::id()));
         let _ = fs::remove_file(&path);
         vault::create(&path, PASSWORD, sectors, kdf, fill).unwrap();
         Self(path)
@@ -357,7 +357,7 @@ fn nonzero_factor_is_unsupported() {
 #[ignore = "timing for docs/bench.md: cargo test --release --test vault unlock_time -- --ignored --nocapture"]
 fn unlock_time_at_default_params() {
     let vault = TempVault(std::env::temp_dir().join(format!(
-        "rsvault-test-{}-unlock-time.rsv",
+        "vvault-test-{}-unlock-time.rsv",
         std::process::id()
     )));
     vault::create(
@@ -401,7 +401,7 @@ fn a_vault_made_by_v0_3_0_still_opens_and_reads_back() {
         bytes[at..at + BLOCK_SIZE].copy_from_slice(part);
     }
     let vault = TempVault(
-        std::env::temp_dir().join(format!("rsvault-test-{}-v0.3.0.rsv", std::process::id())),
+        std::env::temp_dir().join(format!("vvault-test-{}-v0.3.0.rsv", std::process::id())),
     );
 
     for primary_lost in [false, true] {

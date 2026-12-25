@@ -3,38 +3,38 @@
 $ErrorActionPreference = 'Stop'
 
 $repo = Split-Path -Parent $PSScriptRoot
-$exe = Join-Path $env:ProgramFiles 'rsvault\rsvault.exe'
+$exe = Join-Path $env:ProgramFiles 'vvault\vvault.exe'
 $name = 'bench02'
 $vaultSize = '10G'
 $fileMiB = 4096
 $needFreeGiB = 30
 $chunk = 4MB
-$work = Join-Path $env:TEMP 'rsvault-bench'
-$mount = Join-Path $env:TEMP 'rsvault-bench-mnt'
+$work = Join-Path $env:TEMP 'vvault-bench'
+$mount = Join-Path $env:TEMP 'vvault-bench-mnt'
 $vault = Join-Path $work 'bench.rsv'
 $source = Join-Path $work 'source.bin'
 $plainCopy = Join-Path $work 'plain.bin'
 $readBack = Join-Path $work 'read-back.bin'
 $vaultCopy = Join-Path $mount 'bench.bin'
-$registry = Join-Path $env:APPDATA 'rsvault\vaults.toml'
+$registry = Join-Path $env:APPDATA 'vvault\vaults.toml'
 $registryBackup = Join-Path $work 'vaults.toml.before'
 $results = New-Object System.Collections.Generic.List[string]
 
 function Step([string]$Text) { Write-Host ('[{0:HH:mm:ss}] {1}' -f (Get-Date), $Text) }
 
-function Invoke-Rsvault {
+function Invoke-Vvault {
   $ErrorActionPreference = 'Continue'
-  Step "rsvault $args"
+  Step "vvault $args"
   'dummy' | & $exe @args 2>&1 | ForEach-Object { Write-Host "$_" }
-  if ($LASTEXITCODE -ne 0) { throw "rsvault $args failed with exit $LASTEXITCODE" }
+  if ($LASTEXITCODE -ne 0) { throw "vvault $args failed with exit $LASTEXITCODE" }
 }
 
-# The MSI owns the service. Only members of "rsvault Users" with a fresh sign-in can reach it.
+# The MSI owns the service. Only members of "vvault Users" with a fresh sign-in can reach it.
 function Assert-InstalledService {
-  $service = Get-Service rsvault -ErrorAction SilentlyContinue
+  $service = Get-Service vvault -ErrorAction SilentlyContinue
   if (-not $service -or $service.Status -ne 'Running' -or -not (Test-Path -LiteralPath $exe)) {
-    throw ('the rsvault service must be running and ' + $exe + ' must exist: install the MSI (see docs/msi-install-owner.md), ' +
-      'then sign out and in again so your account is in the "rsvault Users" group')
+    throw ('the vvault service must be running and ' + $exe + ' must exist: install the MSI (see docs/msi-install-owner.md), ' +
+      'then sign out and in again so your account is in the "vvault Users" group')
   }
 }
 
@@ -91,14 +91,14 @@ function Measure-Copy([string]$Label, [string]$From, [string]$To) {
   Write-Host $line
 }
 
-Start-Transcript -Path (Join-Path $env:TEMP 'rsvault-bench-owner.log') -Force | Out-Null
+Start-Transcript -Path (Join-Path $env:TEMP 'vvault-bench-owner.log') -Force | Out-Null
 try {
   $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator)
   if ($admin) { throw 'this shell is elevated; open a normal PowerShell window' }
   Assert-InstalledService
   # The service listens only while a vault is on.
-  if (Get-NetTCPConnection -State Listen -OwningProcess (Get-CimInstance Win32_Service -Filter "Name='rsvault'").ProcessId -ErrorAction SilentlyContinue) {
+  if (Get-NetTCPConnection -State Listen -OwningProcess (Get-CimInstance Win32_Service -Filter "Name='vvault'").ProcessId -ErrorAction SilentlyContinue) {
     throw 'a vault is on; turn it off, then run again'
   }
   foreach ($path in $work, $mount) {
@@ -116,11 +116,11 @@ try {
   $hadRegistry = Test-Path -LiteralPath $registry
   if ($hadRegistry) { Copy-Item -LiteralPath $registry -Destination $registryBackup }
   try {
-    Invoke-Rsvault create $name --size $vaultSize --path $vault --mount $mount --password-stdin
+    Invoke-Vvault create $name --size $vaultSize --path $vault --mount $mount --password-stdin
     Step 'allocating the whole vault file'
     Complete-Preallocation $vault
     $mayBeOn = $true
-    Invoke-Rsvault on $name --password-stdin
+    Invoke-Vvault on $name --password-stdin
 
     Step "generating a $fileMiB MiB random file"
     New-RandomFile $source $fileMiB
@@ -129,14 +129,14 @@ try {
     Read-IntoCache $source
     Measure-Copy 'encrypted write' $source $vaultCopy
 
-    Invoke-Rsvault off $name
+    Invoke-Vvault off $name
     $mayBeOn = $false
     Clear-FileCache $plainCopy
     Measure-Copy 'plain read' $plainCopy $readBack
     Remove-Item -LiteralPath $readBack
     Clear-FileCache $vault
     $mayBeOn = $true
-    Invoke-Rsvault on $name --password-stdin
+    Invoke-Vvault on $name --password-stdin
     Measure-Copy 'encrypted read' $vaultCopy $readBack
 
     Step 'comparing the file read back from the vault with the source'
@@ -146,7 +146,7 @@ try {
     $results.Add('RESULT integrity: sha256 matches')
   } finally {
     if ($mayBeOn) {
-      try { Invoke-Rsvault off $name; $mayBeOn = $false } catch { Write-Host "off failed: $_" }
+      try { Invoke-Vvault off $name; $mayBeOn = $false } catch { Write-Host "off failed: $_" }
     }
     if ($mayBeOn) {
       Write-Host "The vault may still be mounted, so nothing was deleted. Follow Cleanup in docs/bench-owner.md."
@@ -171,5 +171,5 @@ try {
   throw
 } finally {
   Stop-Transcript | Out-Null
-  Write-Host "log: $(Join-Path $env:TEMP 'rsvault-bench-owner.log')"
+  Write-Host "log: $(Join-Path $env:TEMP 'vvault-bench-owner.log')"
 }

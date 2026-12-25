@@ -1,7 +1,7 @@
 //! The "Turn on" and "Delete" dialogs: one vault, its password, go or cancel.
 
 use eframe::egui::Ui;
-use rsvault::ui::{Alert, Dialog, PasswordField, sizes};
+use vvault::ui::{Alert, Dialog, PasswordField, sizes};
 
 use crate::dialog::{self, Choice};
 use crate::state::Prompt;

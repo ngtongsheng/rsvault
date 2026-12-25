@@ -59,10 +59,10 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $msi = "rsvault-$env:VERSION-x86_64.msi"
-          $zip = "rsvault-$env:VERSION-x86_64.zip"
+          $msi = "vvault-$env:VERSION-x86_64.msi"
+          $zip = "vvault-$env:VERSION-x86_64.zip"
           Copy-Item -LiteralPath "target/wix/$msi" -Destination "dist/$msi"
-          Compress-Archive -LiteralPath "target/release/rsvault.exe", "LICENSE-MIT", "LICENSE-APACHE" -DestinationPath "dist/$zip" -Force
+          Compress-Archive -LiteralPath "target/release/vvault.exe", "LICENSE-MIT", "LICENSE-APACHE" -DestinationPath "dist/$zip" -Force
           $lines = foreach ($name in $msi, $zip) {
             $hash = (Get-FileHash -LiteralPath "dist/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $name"
@@ -72,14 +72,14 @@ jobs:
         if: ${{ !github.event.repository.private }}
         uses: actions/attest@v4.2.2
         with:
-          subject-path: dist/rsvault-${{ steps.version.outputs.version }}-x86_64.msi
-          subject-name: rsvault-${{ steps.version.outputs.version }}-x86_64.msi
+          subject-path: dist/vvault-${{ steps.version.outputs.version }}-x86_64.msi
+          subject-name: vvault-${{ steps.version.outputs.version }}-x86_64.msi
       - name: Attest zip provenance
         if: ${{ !github.event.repository.private }}
         uses: actions/attest@v4.2.2
         with:
-          subject-path: dist/rsvault-${{ steps.version.outputs.version }}-x86_64.zip
-          subject-name: rsvault-${{ steps.version.outputs.version }}-x86_64.zip
+          subject-path: dist/vvault-${{ steps.version.outputs.version }}-x86_64.zip
+          subject-name: vvault-${{ steps.version.outputs.version }}-x86_64.zip
       - name: Upload dry-run artifacts
         if: github.ref_type != 'tag'
         uses: actions/upload-artifact@v7.0.2
@@ -95,10 +95,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          $notes = "Beta: this release has had no outside security review. See [SECURITY.md](https://github.com/ngtongsheng/rsvault/blob/main/SECURITY.md)."
+          $notes = "Beta: this release has had no outside security review. See [SECURITY.md](https://github.com/ngtongsheng/vvault/blob/main/SECURITY.md)."
           gh release create "$env:GITHUB_REF_NAME" `
-            "dist/rsvault-$env:VERSION-x86_64.msi" `
-            "dist/rsvault-$env:VERSION-x86_64.zip" `
+            "dist/vvault-$env:VERSION-x86_64.msi" `
+            "dist/vvault-$env:VERSION-x86_64.zip" `
             "dist/SHA256SUMS" `
             --verify-tag `
             --title "$env:GITHUB_REF_NAME (beta)" `

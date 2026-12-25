@@ -1,19 +1,22 @@
 # Installs an MSI in a throwaway Windows Sandbox and passes only if msiexec exits 0, the service runs and, in the
-# same logon session, `rsvault` found on the machine PATH reaches it. A failed mount on `on` is reported, not fatal.
+# same logon session, `vvault` found on the machine PATH reaches it. A failed mount on `on` is reported, not fatal.
 # The Start menu shortcut "Vault" must open a window that is still running after 10 s, with the virtual GPU off, and
 # the uninstall must remove both. The folder with the service's log must be closed to all but SYSTEM and Administrators,
 # hold a log once the service has turned a request down, and go with the uninstall.
 # The sandbox is a clean Windows, so it catches runtime dependencies that a developer machine hides.
-# -StandardUser launches the install and the `rsvault` steps as a new non-admin user, as a user who is not yet elevated
+# -StandardUser launches the install and the `vvault` steps as a new non-admin user, as a user who is not yet elevated
 # does: actions that need admin but run as the caller then fail.
+# -UpgradeFrom installs that rsvault MSI first, and passes only if nothing of rsvault is left once -Msi is installed.
 param(
     [Parameter(Mandatory)][string]$Msi,
+    [string]$UpgradeFrom,
     [switch]$StandardUser,
     [int]$TimeoutSeconds = 600
 )
 
 $ErrorActionPreference = 'Stop'
 $Msi = (Resolve-Path -LiteralPath $Msi).ProviderPath
+if ($UpgradeFrom) { $UpgradeFrom = (Resolve-Path -LiteralPath $UpgradeFrom).ProviderPath }
 
 # The VM and window processes mark a running sandbox. WindowsSandboxServer can linger with none running.
 $vmProcess = 'vmmemWindowsSandbox'
@@ -32,9 +35,10 @@ function Test-VmExit([int]$Seconds) {
     return $true
 }
 
-$work = Join-Path $env:TEMP ('rsvault-sandbox-' + [Guid]::NewGuid().ToString('N'))
+$work = Join-Path $env:TEMP ('vvault-sandbox-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
 Copy-Item -LiteralPath $Msi -Destination (Join-Path $work 'package.msi')
+if ($UpgradeFrom) { Copy-Item -LiteralPath $UpgradeFrom -Destination (Join-Path $work 'previous.msi') }
 
 # msiexec runs from the sandbox's own disk: the installer service may not reach the mapped folder.
 # test.ps1 is what the launching user does; inner.ps1 runs it as the sandbox admin or as a standard user.
@@ -48,41 +52,63 @@ trap { "error=$_" | Set-Content "$Run\result.tmp"; exit 1 }
 $env:TEMP = $Run
 $env:TMP = $Run
 while ($WaitFor -and -not (Test-Path -LiteralPath $WaitFor)) { Start-Sleep -Seconds 1 }
+
+# Everything an installed product shows on the machine, by the name it was installed under.
+function Get-ProductTraces([string]$Name) {
+    if (Get-Service -Name $Name -ErrorAction SilentlyContinue) { 'service' }
+    if (Get-LocalGroup -Name "$Name Users" -ErrorAction SilentlyContinue) { 'group' }
+    if (Test-Path -LiteralPath (Join-Path $env:ProgramFiles $Name)) { 'folder' }
+    $links = Get-ChildItem -LiteralPath ([Environment]::GetFolderPath('CommonPrograms')) -Filter *.lnk -Recurse
+    $shell = New-Object -ComObject WScript.Shell
+    if ($links | Where-Object { $shell.CreateShortcut($_.FullName).TargetPath -like "*\$Name-gui.exe" }) { 'shortcut' }
+    $apps = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    if ($apps | Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq $Name }) { 'app' }
+    if ([Environment]::GetEnvironmentVariable('Path', 'Machine') -like "*\$Name\*") { 'path' }
+}
+
+$previous = @()
+if (Test-Path -LiteralPath "$Run\previous.msi") {
+    $msiexecPrevious = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$Run\previous.msi`" /qn /l*v `"$Run\previous.log`""
+    $previous += "previous_exit=$($msiexecPrevious.ExitCode)"
+    $previous += "previous_traces=$(@(Get-ProductTraces rsvault) -join ' ')"
+}
 $msiexec = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$env:TEMP\package.msi`" /qn /l*v `"$env:TEMP\install.log`""
-$service = Get-Service -Name rsvault -ErrorAction SilentlyContinue
+$service = Get-Service -Name vvault -ErrorAction SilentlyContinue
 $state = if ($service) { $service.Status } else { 'missing' }
+$traces = "traces=$(@(Get-ProductTraces vvault) -join ' ')"
+$previous += "previous_left=$(@(Get-ProductTraces rsvault) -join ' ')"
 
 # This process started before the install, as a user's open session would: take only the new machine PATH.
 # Its sign-in token cannot show the new group, so only the direct grant lets it through.
 $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
-$vaultDir = "$env:TEMP\rsvault-try"
+$vaultDir = "$env:TEMP\vvault-try"
 New-Item -ItemType Directory -Path $vaultDir | Out-Null
 $env:APPDATA = $vaultDir
 $env:USERPROFILE = $vaultDir
 
-function Invoke-Rsvault([string]$Step, [string[]]$Arguments, [string]$Password) {
+function Invoke-Vvault([string]$Step, [string[]]$Arguments, [string]$Password) {
     # Windows PowerShell turns a native command's stderr into a terminating error under 'Stop'.
     $ErrorActionPreference = 'Continue'
-    if (-not (Get-Command rsvault -CommandType Application -ErrorAction SilentlyContinue)) {
+    if (-not (Get-Command vvault -CommandType Application -ErrorAction SilentlyContinue)) {
         return "$($Step)_exit=not_on_path"
     }
-    $output = if ($Password) { $Password | & rsvault @Arguments 2>&1 } else { & rsvault @Arguments 2>&1 }
+    $output = if ($Password) { $Password | & vvault @Arguments 2>&1 } else { & vvault @Arguments 2>&1 }
     "$($Step)_exit=$LASTEXITCODE"
     "$($Step)_output=$(@($output | ForEach-Object { "$_" }) -join ' ')"
 }
 
 $steps = @(
-    Invoke-Rsvault status 'status', '--json'
-    Invoke-Rsvault create 'create', 'try', '--size', '8M', '--quick', '--path', "$vaultDir\try.rsv", '--mount',
+    Invoke-Vvault status 'status', '--json'
+    Invoke-Vvault create 'create', 'try', '--size', '8M', '--quick', '--path', "$vaultDir\try.rsv", '--mount',
         "$vaultDir\try", '--password-stdin', '--json' 'dummy'
     # Without a registered vault, status answers from the registry alone; with one it asks the service.
-    Invoke-Rsvault reach 'status', '--json'
-    Invoke-Rsvault on 'on', 'try', '--password-stdin', '--json' 'dummy'
-    Invoke-Rsvault off 'off', 'try', '--json'
+    Invoke-Vvault reach 'status', '--json'
+    Invoke-Vvault on 'on', 'try', '--password-stdin', '--json' 'dummy'
+    Invoke-Vvault off 'off', 'try', '--json'
 )
 
 # An admin reads the access list back; a standard user must not get in at all.
-$private = Join-Path $env:ProgramFiles 'rsvault\service'
+$private = Join-Path $env:ProgramFiles 'vvault\service'
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $closed = if ($admin) {
     $sections = [Security.AccessControl.AccessControlSections]::Access
@@ -92,10 +118,10 @@ $closed = if ($admin) {
     try { [void][IO.Directory]::GetFileSystemEntries($private); $false } catch [UnauthorizedAccessException] { $true }
 }
 $steps += "service_folder_closed=$closed"
-$steps += "public_log=$(Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'rsvault\service.log'))"
+$steps += "public_log=$(Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'vvault\service.log'))"
 
 $shortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Vault.lnk'
-$gui = Join-Path $env:ProgramFiles 'rsvault\rsvault-gui.exe'
+$gui = Join-Path $env:ProgramFiles 'vvault\vvault-gui.exe'
 $target = if (Test-Path -LiteralPath $shortcut) {
     (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath
 }
@@ -122,6 +148,8 @@ $steps += "uninstall_left=$(@($gui, $shortcut, $private | Where-Object { Test-Pa
     "launcher_admin=$admin"
     "msiexec_exit=$($msiexec.ExitCode)"
     "service=$state"
+    $traces
+    $previous
     "vcruntime140=$(Test-Path "$env:SystemRoot\System32\vcruntime140.dll")"
     "VerifiedAndReputablePolicyState=$((Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy).VerifiedAndReputablePolicyState)"
     $steps
@@ -131,21 +159,22 @@ $steps += "uninstall_left=$(@($gui, $shortcut, $private | Where-Object { Test-Pa
 Set-Content -LiteralPath (Join-Path $work 'inner.ps1') -Encoding ASCII -Value @'
 param([switch]$StandardUser)
 $ErrorActionPreference = 'Stop'
-$share = 'C:\rsvault-test'
+$share = 'C:\vvault-test'
 trap { "error=$_" | Set-Content "$share\result.txt"; shutdown.exe /s /t 5; exit 1 }
-$run = if ($StandardUser) { 'C:\rsvault-run' } else { $env:TEMP }
+$run = if ($StandardUser) { 'C:\vvault-run' } else { $env:TEMP }
 if ($StandardUser) {
     New-Item -ItemType Directory -Path $run | Out-Null
     icacls.exe $run /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "icacls exit $LASTEXITCODE" }
 }
-# Smart App Control blocks the unsigned rsvault.exe: off in this sandbox only, to match a target PC that has it off.
+# Smart App Control blocks the unsigned vvault.exe: off in this sandbox only, to match a target PC that has it off.
 reg.exe add HKLM\SYSTEM\CurrentControlSet\Control\CI\Policy /v VerifiedAndReputablePolicyState /t REG_DWORD /d 0 /f |
     Out-Null
 if ($LASTEXITCODE -ne 0) { throw "reg add CI policy exit $LASTEXITCODE" }
 CiTool.exe --refresh --json | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "CiTool exit $LASTEXITCODE" }
 Copy-Item "$share\package.msi" "$run\package.msi"
+if (Test-Path -LiteralPath "$share\previous.msi") { Copy-Item "$share\previous.msi" "$run\previous.msi" }
 Copy-Item "$share\test.ps1" "$run\test.ps1"
 
 if ($StandardUser) {
@@ -173,7 +202,7 @@ if ($StandardUser) {
     & "$run\test.ps1" -Run $run
 }
 
-foreach ($log in 'install.log', 'uninstall.log') {
+foreach ($log in 'previous.log', 'install.log', 'uninstall.log') {
     if (Test-Path -LiteralPath "$run\$log") { Copy-Item "$run\$log" "$share\$log" }
 }
 Copy-Item "$run\result.tmp" "$share\result.tmp"
@@ -188,12 +217,12 @@ Set-Content -LiteralPath $config -Encoding UTF8 -Value @"
   <MappedFolders>
     <MappedFolder>
       <HostFolder>$([Security.SecurityElement]::Escape($work))</HostFolder>
-      <SandboxFolder>C:\rsvault-test</SandboxFolder>
+      <SandboxFolder>C:\vvault-test</SandboxFolder>
       <ReadOnly>false</ReadOnly>
     </MappedFolder>
   </MappedFolders>
   <LogonCommand>
-    <Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\rsvault-test\inner.ps1$(if ($StandardUser) { ' -StandardUser' })</Command>
+    <Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\vvault-test\inner.ps1$(if ($StandardUser) { ' -StandardUser' })</Command>
   </LogonCommand>
 </Configuration>
 "@
@@ -221,7 +250,11 @@ try {
 }
 
 $result | Write-Host
-$installed = $result -contains 'msiexec_exit=0' -and $result -contains 'service=Running'
+$allTraces = 'service group folder shortcut app path'
+$installed = $result -contains 'msiexec_exit=0' -and $result -contains 'service=Running' -and
+    $result -contains "traces=$allTraces"
+$replaced = $result -contains 'previous_left=' -and (-not $UpgradeFrom -or
+    ($result -contains 'previous_exit=0' -and $result -contains "previous_traces=$allTraces"))
 # `status` exits 0 even when the service is out of reach, so the vault must read `off`, not `unknown`.
 $reached = $result -contains 'status_exit=0' -and $result -contains 'create_exit=0' -and
     [bool]($result -match '^reach_output=.*"state":"off"')
@@ -232,7 +265,7 @@ $mountUnsupported = $result -contains 'on_exit=1' -and
 $window = $result -contains 'shortcut_target=True' -and $result -contains 'gui=running'
 $private = $result -contains 'service_folder_closed=True' -and $result -contains 'public_log=False'
 $removed = $result -contains 'uninstall_exit=0' -and $result -contains 'uninstall_left='
-if ($installed -and $reached -and ($mounted -or $mountUnsupported) -and $window -and $private -and $removed) {
+if ($installed -and $replaced -and $reached -and ($mounted -or $mountUnsupported) -and $window -and $private -and $removed) {
     if ($mountUnsupported) { Write-Warning 'the sandbox could not mount the vault; on and off are not proven' }
     Write-Host 'PASS'
     exit 0

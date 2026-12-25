@@ -1,15 +1,15 @@
-# rsvault red team
+# Vault red team
 
-Attacker-style review of rsvault, written from the code and `docs/agents.md`. Each finding records its status: fixed, or accepted with a debt row.
+Attacker-style review of Vault, written from the code and `docs/agents.md`. Each finding records its status: fixed, or accepted with a debt row.
 
 ## Threat model
 
 ### Product
 Windows-only Rust CLI + per-machine service. A vault is a password-locked file. "On" decrypts it and mounts it
 as an NTFS folder or drive letter; "off" leaves only the opaque file. A LocalSystem service (installed by the MSI)
-owns the mount. Members of the local group `rsvault Users` drive it; the vault password gates the plaintext.
+owns the mount. Members of the local group `vvault Users` drive it; the vault password gates the plaintext.
 
-Since v0.1.3 the account that installed rsvault is also granted directly on the pipe and the `allowed-user` marker.
+Since v0.1.3 the account that installed Vault is also granted directly on the pipe and the `allowed-user` marker.
 Read "member" below to include that account. The elevated runs of the first review (## Elevated run) predate this grant.
 
 ### Assets
@@ -19,20 +19,20 @@ Read "member" below to include that account. The elevated runs of the first revi
 - A4 SYSTEM code execution (the service runs as LocalSystem).
 
 ### Attackers
-- T1 A local non-admin account **outside** `rsvault Users` (no vault password, no group, not the installing user).
-- T2 A local non-admin account **inside** `rsvault Users` (may drive the service; no other user's password).
+- T1 A local non-admin account **outside** `vvault Users` (no vault password, no group, not the installing user).
+- T2 A local non-admin account **inside** `vvault Users` (may drive the service; no other user's password).
 - T3 Someone with write access to a victim's vault file (e.g. a shared/removable path), still no password.
 - No remote attacker: the product claims loopback only. No admin attacker: the review assumes the attacker cannot elevate.
 
 ### Trust boundaries / entry points
-- B1 CLI (runs as the user) -> service (LocalSystem) over named pipe `\\.\pipe\rsvault` (one JSON line each).
+- B1 CLI (runs as the user) -> service (LocalSystem) over named pipe `\\.\pipe\vvault` (one JSON line each).
 - B2 The data plane: the service serves the decrypted vault over an **iSCSI target on 127.0.0.1** (ports 3260-3269).
 - B3 The vault file on disk (header + XTS data area).
 - B4 The MSI installer and the GitHub release pipeline.
-- B5 The per-user registry `%APPDATA%\rsvault\vaults.toml` and the client-supplied `app_dir` in the `on` request.
+- B5 The per-user registry `%APPDATA%\vvault\vaults.toml` and the client-supplied `app_dir` in the `on` request.
 
 ### What the product claims
-"Password-locked"; off leaves "only an opaque file"; only `rsvault Users` and the installing user may use the service; the vault "must never
+"Password-locked"; off leaves "only an opaque file"; only `vvault Users` and the installing user may use the service; the vault "must never
 be reachable off this machine"; the pipe check stops another user squatting the pipe to collect passwords.
 
 ## Findings
@@ -49,7 +49,7 @@ be reachable off this machine"; the pipe check stops another user squatting the 
   plaintext. The target name is not even secret: a discovery session answers `SendTargets` with the IQN
   (`src/iscsi/connection.rs`).
 - Attack steps: while a victim has a vault on, connect a plain TCP socket to each of `127.0.0.1:3260..=3269`; send an
-  iSCSI login (`AuthMethod=None`, any `InitiatorName`, `TargetName=iqn.2026-12.local.rsvault:<name>`); issue
+  iSCSI login (`AuthMethod=None`, any `InitiatorName`, `TargetName=iqn.2026-12.local.vvault:<name>`); issue
   `READ(10)` from LBA 0. The reply is the decrypted NTFS volume. Writes (`WRITE(10)`) are accepted the same way.
 - Evidence: `cargo test --test redteam rt_01 -- --ignored` fails with
   `RT-01: an unauthenticated loopback initiator logged in and read vault plaintext`. The existing
@@ -75,7 +75,7 @@ be reachable off this machine"; the pipe check stops another user squatting the 
   Windows); `src/server.rs` (`bind_free_port`) tries each and returns "N vaults are on; turn one off first"
   when all are taken; `src/iscsi/mod.rs` binds with no `SO_REUSEADDR`, so an existing bind wins.
 - Attack steps: from any account, open and hold `TcpListener` on `127.0.0.1:3260`..`:3269`. A victim's
-  `rsvault on` then fails for every vault until the attacker releases the ports.
+  `vvault on` then fails for every vault until the attacker releases the ports.
 - Evidence: by code reading; the error path and fixed range are in `server.rs`.
 - Suggested fix: bind an OS-chosen ephemeral port (port 0) per vault and discover it internally instead of a fixed,
   user-bindable range; treat the listener as owned by the service, not a guessable public port.
@@ -130,7 +130,7 @@ be reachable off this machine"; the pipe check stops another user squatting the 
 - Attacker: T1 (runs it as themselves).
 - Code: `src/cli.rs` keeps `ServePlain` (hidden) in the shipped CLI; `src/main.rs` serves an arbitrary
   file **unencrypted** as an iSCSI disk on 127.0.0.1 with no auth. It is not behind a build feature.
-- Attack steps: `rsvault serve-plain <file> --port <p>` exposes any file the caller can open over loopback iSCSI;
+- Attack steps: `vvault serve-plain <file> --port <p>` exposes any file the caller can open over loopback iSCSI;
   it adds a second unauthenticated loopback target to the machine.
 - Suggested fix: gate `serve-plain` behind a dev-only `cfg(debug_assertions)` or a cargo feature so it is absent
   from release builds.
@@ -142,7 +142,7 @@ be reachable off this machine"; the pipe check stops another user squatting the 
 ### RT-07 The service enforces group membership but not per-user ownership
 - Severity: **medium** (A3: a group member unmounts or enumerates another member's vault; the CLI's per-user guard is
   bypassable via the pipe).
-- Attacker: T2 (any `rsvault Users` member). Precondition: a victim member has a vault on.
+- Attacker: T2 (any `vvault Users` member). Precondition: a victim member has a vault on.
 - Code: the service keeps one global table keyed by name for all users (`src/service.rs`,
   `mounted: Mutex<BTreeMap<String, VaultServer>>`); `off` detaches purely by name with no ownership check
   (`src/service.rs`, `src/ipc.rs` `Off { name }`); `status` returns every on vault's name across users
@@ -150,7 +150,7 @@ be reachable off this machine"; the pipe check stops another user squatting the 
   (`src/main.rs`, `pick_on_vault`), so the per-user view is a CLI convention, not a service guarantee: a
   member can send a raw `{"op":"off","name":"<other>"}` line to the pipe (the pipe DACL admits the whole group,
   `src/ipc.rs`) and bypass it.
-- Attack steps: a member opens `\\.\pipe\rsvault`, sends `{"op":"status"}` to learn other members' on-vault names,
+- Attack steps: a member opens `\\.\pipe\vvault`, sends `{"op":"status"}` to learn other members' on-vault names,
   then `{"op":"off","name":"<victim's>"}` to unmount a vault they do not own (risking data loss if the victim is
   mid-write).
 - Evidence: `scripts/redteam/cases/RT-07-cross-member-off.ps1` (two members; the second turns off the first's vault
@@ -165,7 +165,7 @@ be reachable off this machine"; the pipe check stops another user squatting the 
   `service::tests::status_lists_only_owned_vaults`; the RT-07 case now also checks a raw `status`. The elevated run below confirms it.
 
 ## Checked, no finding
-- Pipe anti-squat holds: the service creates `\\.\pipe\rsvault` as a protected first instance and fails if squatted
+- Pipe anti-squat holds: the service creates `\\.\pipe\vvault` as a protected first instance and fails if squatted
   (`src/service.rs`); the CLI resolves the service pid and refuses to send a password unless the pipe's server
   pid matches (`src/ipc.rs`); if the service is down the CLI errors before connecting.
 - Group check is enforced server-side by opening the restricted marker (group and installing user) while impersonating the client, on top of the
@@ -221,10 +221,10 @@ Verification of every critical and high:
 | RT-05 | attacker | low | debt | No default-reachable path; service PATH and cwd are system-owned. Use `%SystemRoot%\System32` paths for `reg.exe` and `sc.exe`. New spawns added by the fixes use absolute paths. |
 | RT-06 | attacker | low | fix (with RT-01) | Same root cause as RT-01 (unauthenticated loopback target). The RT-01 fix makes the target API require a CHAP credential, so keeping `serve-plain` would mean keeping an unauthenticated mode alive for a debugging tool. Remove it. |
 | RT-07 | attacker + known (global mounted map) | high (was medium) | fix | See verification above. The suggested "impersonated open of the vault file path" is rejected: the service opens the vault with std's default share mode (read, write, delete), so the owner can rename the file and lose their own `off`, anyone can then create a file at the old path, and file read access is not ownership (vaults outside the profile are readable by `Users` by default). |
-| RT-08 | triage | critical | fix | Any local account, member or not, reads an on vault's files through its access path, the drive letter (global namespace) or `\\?\Volume{GUID}`. Claim broken: "only rsvault Users may use the service; the password gates the plaintext". |
+| RT-08 | triage | critical | fix | Any local account, member or not, reads an on vault's files through its access path, the drive letter (global namespace) or `\\?\Volume{GUID}`. Claim broken: "only vvault Users may use the service; the password gates the plaintext". |
 | K-pipe | known (pipe DACL `GRGW` lets members create pipe instances) | medium | debt | Traced `ipc::request`: the CLI checks `server_process_id` before its first write, so a rogue instance gets no password, and with no write it cannot impersonate (members also lack `SeImpersonatePrivilege`). What remains is a member DoS: their instances take connections and the CLI refuses them. Fix later: client opens with `GENERIC_READ \| FILE_WRITE_DATA` and the DACL drops `FILE_APPEND_DATA` for the group. |
 | K-marker | known (client check is an impersonated marker open, not a SID compare) | low | debt | The kernel access check against a group-and-installing-user DACL is the access test; it honours deny-only and restricted tokens. Risk is only the marker ACL drifting, which needs an admin (trusted). Keep the debt row. |
-| K-log | known (`service.log` never rotates) | medium | debt | Only members and the installing user reach the pipe, but each request appends a line in `%ProgramFiles%\rsvault`, so a member can fill the system drive: lasting DoS. The log is readable by `Users` through the install folder ACL and lists vault names and client pids (low leak). Fix later: cap size and roll once. |
+| K-log | known (`service.log` never rotates) | medium | debt | Only members and the installing user reach the pipe, but each request appends a line in `%ProgramFiles%\vvault`, so a member can fill the system drive: lasting DoS. The log is readable by `Users` through the install folder ACL and lists vault names and client pids (low leak). Fix later: cap size and roll once. |
 
 ## Re-check
 
@@ -340,6 +340,10 @@ Found on 2026-12-22 in the code released as v0.1.0. Fixed after that release.
 Moved to [SECURITY.md](../SECURITY.md).
 
 ## Elevated run
+
+The baseline MSI of a new run must be a `vvault` build. rsvault releases (up to v0.3.1) no longer work as a baseline:
+the runner and the cases look for the `vvault` service, pipe, group and target names, and the runner refuses to start
+while rsvault is installed. The runs below were made on rsvault builds.
 
 2026-12-21, maintainer-run `scripts/redteam/run-elevated.ps1` on Windows 11, baseline MSI (the build before the fixes) then the fixed MSI, each installed per-machine with throwaway accounts (2 members, 1 outsider). The log ended `done` and cleanup verified that the service, group, accounts and folders were gone.
 
@@ -467,11 +471,11 @@ vault can confirm; each has a case, and the code must fail closed and say which 
   the install folder. For the portable exe it starts in the folder the exe was unpacked to, before the password is sent.
 - Design: `hidden_process` gets one function that builds a path below `%SystemRoot%` and fails if the variable is missing. `automount`
   (`reg.exe`), `volume_acl` (`icacls.exe`, which has its own copy of this) and `explorer` (`explorer.exe`, `powershell.exe`) use it. `sc.exe` goes:
-  `service_pid` asks WMI for `ProcessId` and `State` of `Win32_Service` where the name is `rsvault`. No row means not installed; 0 means
+  `service_pid` asks WMI for `ProcessId` and `State` of `Win32_Service` where the name is `vvault`. No row means not installed; 0 means
   not running. Tried: works without elevation, about 30 ms.
 - Files: `src/hidden_process.rs`, `src/automount.rs`, `src/explorer.rs`, `src/volume_acl.rs`, `src/service.rs`, `src/storage.rs`.
 - Tests: `hidden_process::tests::rt_05_helpers_are_absolute_paths_that_exist`,
-  `storage::tests::k_pid_reads_the_process_id_of_a_running_service` (a Windows service that always runs, not rsvault). No case.
+  `storage::tests::k_pid_reads_the_process_id_of_a_running_service` (a Windows service that always runs, not Vault). No case.
 
 **2. K-log: a private log with a size limit.** Status: fixed.
 - Fixed: as designed. `k_log_rolls_once_and_stays_under_the_limit` and the Sandbox install test, which reads the access list
@@ -568,11 +572,11 @@ vault can confirm; each has a case, and the code must fail closed and say which 
 - Fixed: as designed. A clean-up that fails before an attach is logged and does not stop it.
   `rt_14_target_and_serial_do_not_hold_the_vault_name`, `rt_14_only_unknown_sessions_of_ours_are_stale`.
 - Root cause: the vault name doubles as the target name and the disk serial number.
-- Design: each `on` draws 64 random bits, written as 16 hex digits. The target name is `iqn.2026-12.local.rsvault:<id>` and the serial
+- Design: each `on` draws 64 random bits, written as 16 hex digits. The target name is `iqn.2026-12.local.vvault:<id>` and the serial
   number is `<id>`. Two accounts with one vault name then also have two targets, which 5 needs.
 - Clean-up after a crash can no longer derive the target name. Instead, detach every session whose target name starts with
-  `iqn.2026-12.local.rsvault:` and is not in the table. Do this under the storage lock, before each attach and when `off` finds no such vault.
-  It also covers sessions left by v0.3.0 and a detach that failed earlier.
+  `iqn.2026-12.local.vvault:` and is not in the table. Do this under the storage lock, before each attach and when `off` finds no such vault.
+  It also covers a detach that failed earlier.
 - Assumed: Windows accepts a new serial number for a disk it has seen. That is the state of any vault opened on a second PC;
   `attach` already handles a disk that comes up offline or read-only.
 - Left over: the NTFS label is still the vault name. It is what the owner sees in Explorer, existing vaults carry it, and an
@@ -691,7 +695,7 @@ connection now gets a flag, and an unproven one reads without blocking and looks
 `rt_15_winget_manifests_name_the_release_they_are_filled_from`.
 - Root cause: the version is written in three template files and never replaced.
 - Design: the templates hold the placeholder `0.0.0` in `PackageVersion` and `InstallerUrl`. The script takes the version from the one
-  `rsvault-<version>-x86_64.msi` line in `SHA256SUMS`, stops if there is none or more than one, and fills all three files.
+  `vvault-<version>-x86_64.msi` line in `SHA256SUMS`, stops if there is none or more than one, and fills all three files.
 - Files: `scripts/winget-manifest.ps1`, `packaging/winget/*.yaml`.
 - Test: `tests/redteam_second.rs::rt_15_winget_manifests_name_the_release_they_are_filled_from`. No case.
 
@@ -714,8 +718,8 @@ code as it was re-checked.
 | RT-09 | closed | After format the root is restricted, the target is detached and reconnected (dropping every handle opened in the window), then `fresh_volume::empty` removes everything but `System Volume Information`, deleting links without following them and refusing if that folder holds a link or an entry owned by anyone but Windows or the vault's owner (`fresh_volume::tests::rt_09_nothing_planted_survives`, `..a_link_is_deleted_not_followed`, `..a_foreign_entry_that_stays_is_refused`). Sector 0 is held in memory until after the checks, so a crash leaves a file that still reads RAW and is reformatted (`server::tests::rt_09_sector_0_reaches_the_file_only_when_committed`, `held_sector`). Variant traced: the attacker's path survives the reconnect only as a dead handle. The assumption that Windows puts only SYSTEM/Administrators in `System Volume Information` fails closed with the path in the error. Case `RT-09-first-on-race.ps1`. Confirmed by the elevated run, where the first `on` of new vaults passed the owner check (a sandbox probe of those owners during the re-check had not located its test volume). |
 | RT-10 | closed | The pid-owner SID is now only a claim Windows checks: the service makes a first-instance-only pipe whose DACL grants SYSTEM and the claimed SID alone, then opens it while impersonating the client; success proves the client's token holds that account, anything else refuses with "cannot confirm which account is asking" (`client_account`, `rt_10_the_clients_own_account_is_confirmed`, `rt_10_another_account_is_refused`, both over a real pipe). Pid reuse no longer grants another account the vault. closed by code reading and tests; no live case (the elevated run shows that real members pass the check). |
 | RT-12 residual | silent connections closed, flood accepted | The fix drops the **oldest unproven** connection when the list of 64 is full and never drops an authenticated one (`iscsi::tests::rt_12_an_authenticated_session_is_never_dropped_for_a_new_one`, `tests/redteam_second.rs::rt_12_silent_connections_do_not_lock_out_the_initiator` both pass). But the service's own login is itself unproven during its three CHAP round-trips, so a single thread opening connections faster than a login completes evicts legitimate logins mid-handshake: `tests/redteam_second.rs::rt_12_flood::rt_12_a_stream_of_new_connections_does_not_push_out_a_login` observed 12 of 20 good-secret logins getting through while one thread opened ~1950 connections in ~430 ms (`#[ignore = "RT-12 reopened"]`). The "blocks every `on`" availability finding stands under a sustained flood; the design's own "left over" note anticipates this. Severity medium (availability). Accepted after a partial mitigation, see design 1 of batch B. |
-| RT-14 | closed | The target name and disk serial are 64 random bits per `on`, not the vault name (`server::tests::rt_14_target_and_serial_do_not_hold_the_vault_name`, 16 hex digits, fresh each time); crash clean-up detaches by the `iqn.2026-12.local.rsvault:` prefix, not by a name it can no longer derive (`mount::tests::rt_14_only_unknown_sessions_of_ours_are_stale`). Left over and documented: the NTFS label is still the vault name. Case `RT-14-vault-name.ps1`. Confirmed by the elevated run. |
-| RT-15 | closed | The three templates carry `0.0.0` and all-zero hash placeholders; `winget-manifest.ps1` takes the version from the single `rsvault-<version>-x86_64.msi` line in `SHA256SUMS` (erroring on none or several) and fills version and hash into all three (`tests/redteam_second.rs::rt_15_winget_manifests_name_the_release_they_are_filled_from`, run against a synthetic SHA256SUMS). A new release can now be published. closed by code reading and tests; no live case. |
+| RT-14 | closed | The target name and disk serial are 64 random bits per `on`, not the vault name (`server::tests::rt_14_target_and_serial_do_not_hold_the_vault_name`, 16 hex digits, fresh each time); crash clean-up detaches by the `iqn.2026-12.local.vvault:` prefix, not by a name it can no longer derive (`mount::tests::rt_14_only_unknown_sessions_of_ours_are_stale`). Left over and documented: the NTFS label is still the vault name. Case `RT-14-vault-name.ps1`. Confirmed by the elevated run. |
+| RT-15 | closed | The three templates carry `0.0.0` and all-zero hash placeholders; `winget-manifest.ps1` takes the version from the single `vvault-<version>-x86_64.msi` line in `SHA256SUMS` (erroring on none or several) and fills version and hash into all three (`tests/redteam_second.rs::rt_15_winget_manifests_name_the_release_they_are_filled_from`, run against a synthetic SHA256SUMS). A new release can now be published. closed by code reading and tests; no live case. |
 | K-pipe | closed | The pipe grants members `0x12018b` (generic read, `FILE_WRITE_DATA`, `FILE_WRITE_ATTRIBUTES`), without `FILE_CREATE_PIPE_INSTANCE`, so a member connects but cannot serve others' clients (`ipc::tests::k_pipe_a_member_cannot_create_an_instance`); `RT-07-cross-member-off.ps1` now opens with exactly those rights, the .NET default being refused. A silent client is dropped at a 10 s deadline via non-blocking reads (`k_pipe_a_silent_client_is_dropped_at_the_deadline`). Left over then: a member could hold a serving thread by not reading the reply (fixed afterwards, design 3 of batch A). closed by code reading and tests; no live case for the attacks (the elevated run shows that a real member connects with those rights). |
 | K-log | closed | The log lives in `service`, created by `setup.ps1` with `D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)` and re-set on every install/repair, the old public `service.log` deleted; the service never creates the folder, so a missing one means no log rather than a world-readable one (`service_log::tests::k_log_writes_nothing_without_its_folder`). It rolls once at 1 MiB (`k_log_rolls_once_and_stays_under_the_limit`, ~2 MiB ceiling) and escapes control characters and cuts a line at 1 KiB so a client-chosen path cannot forge a line (`k_log_escapes_and_cuts_a_line`). The sandbox install test reads the folder's DACL back as admin and is refused as a standard user. closed by code reading, tests and the sandbox install test; no live case in the elevated run. |
 | K-pid | closed | `storage::service_process_id` reads `Win32_Service.ProcessId` over WMI (0/absent -> not running), with no helper process or text parsing (`storage::tests::k_pid_reads_the_process_id_of_a_running_service`). closed by code reading and tests; no live case. |

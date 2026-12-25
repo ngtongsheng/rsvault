@@ -2,8 +2,8 @@
 
 use std::path::PathBuf;
 
-use rsvault::ops::{self, NewVault};
-use rsvault::ui::Password;
+use vvault::ops::{self, NewVault};
+use vvault::ui::Password;
 use zeroize::Zeroizing;
 
 use crate::drive_letters;

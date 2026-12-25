@@ -130,7 +130,7 @@ mod tests {
 
     #[test]
     fn keeps_what_changed_in_the_registry_while_the_file_was_written() {
-        let dir = std::env::temp_dir().join(format!("rsvault-create-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("vvault-create-{}", std::process::id()));
         let entry = |name: &str| VaultEntry {
             name: name.to_owned(),
             file: dir.join(format!("{name}.rsv")),
