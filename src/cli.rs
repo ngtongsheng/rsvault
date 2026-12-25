@@ -61,7 +61,7 @@ pub enum Command {
         /// Vault name; prompts with a numbered list of on vaults when omitted interactively.
         name: Option<String>,
     },
-    /// Turn off a vault, verify its password, and delete its file, folder and registry entry.
+    /// Verify a vault's password, turn it off if on, and delete its file, folder and registry entry.
     /// Non-interactive (--json or no TTY) needs <name>, --yes and --password-stdin.
     Delete {
         /// Vault name; prompts with a numbered list when omitted interactively.

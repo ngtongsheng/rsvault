@@ -11,7 +11,7 @@ Drive `vvault` without a human. Non-interactive commands use `--json` for machin
 | `vvault create <name> --size 8M --password-stdin --json` | Create and register a vault | Non-interactive needs `<name>`, `--size` and `--password-stdin`. Optional: `--quick`, `--path`, `--mount`, `--drive`. |
 | `vvault on <name> --password-stdin --json` | Unlock a vault and mount it | Needs the running vvault service. Does not open Explorer with `--json` or no TTY. |
 | `vvault off <name> --json` | Unmount a vault and stop serving it | Needs the running vvault service. |
-| `vvault delete <name> --yes --password-stdin --json` | Turn off, verify password, remove file, folder and registry entry | Destructive. Only when the owner asked. |
+| `vvault delete <name> --yes --password-stdin --json` | Verify password, turn off if on, remove folder, file and registry entry | Destructive. Only when the owner asked. |
 
 All commands accept the global `--json` flag before or after the subcommand.
 
@@ -116,5 +116,7 @@ On error with `--json`, stderr gets exactly:
 - `on` and `off` need the vvault service installed by the MSI and running; otherwise expect
   `service_unavailable` (exit `5`).
 - `status` works without the service but reports each vault's `state` as `unknown` and `free_bytes` as `null`.
-- `delete` asks the service to turn a vault off first; locally it deletes the file, mount folder and registry entry.
+- `delete` verifies the password locally, then asks the service to turn off a vault that is on, and locally deletes
+  the mount folder, file and registry entry. A mount folder with files in it fails with `conflict` (exit `6`) and
+  nothing is deleted.
 - `create` is local (registry and vault file only) and does not need the service.

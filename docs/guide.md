@@ -120,7 +120,7 @@ Click `···` on the box, then **Delete**. Type the password and click **Delete
 
 <img src="images/window-menu.png" width="300" alt="The menu of a locked vault with Delete">
 
-If the vault is on, it is turned off first, even if the password then turns out to be wrong.
+If the vault is on, it is turned off and then deleted, but only after the password is accepted. A wrong password changes nothing.
 
 Command line (it asks for the password):
 
@@ -221,7 +221,7 @@ The vault protects the files inside it, not the traces that opening them leaves 
 
 **When deleting a vault**
 
-If the message starts with `mount folder` and says the directory is not empty, the vault's folder has files of yours in it. **The vault file has already been deleted at this point.** Move your files out of the folder, then delete the vault again to clear it from the list.
+If the message starts with `mount folder` and says it is not empty, the vault's folder has files of yours in it. **Nothing has been deleted:** the vault file is still there and the vault is still on the list, though a vault that was on is now off. Move your files out of the folder, then delete the vault again.
 
 ## Limits
 
