@@ -12,6 +12,9 @@
 //
 // When its standard input ends, the server of the image is gone. What the layers of macOS cached of the disk could still
 // be mounted then, so it goes on refusing, and detaches the disk. With "left-over" it does only that.
+//
+// Usage: vvault-mount-guard mounts. Prints the mount table: for each mount the device or server, the folder, and "noowners"
+// or "-", each ended by a NUL.
 
 #include <DiskArbitration/DiskArbitration.h>
 #include <IOKit/IOKitLib.h>
@@ -236,7 +239,7 @@ static const char *mount_ours(DASessionRef session, const char *partition, const
             if (!wait_for(&undone)) return "Disk Arbitration does not answer";
         }
     }
-    return "the volume could not be mounted at its folder";
+    return "the volume could not be mounted at its folder; a program on this Mac, maybe of another account, may be refusing it";
 }
 
 static void start(char *const command[]) {
@@ -293,9 +296,41 @@ static bool next_line(char *line, size_t size) {
     }
 }
 
+static int print_mounts(void) {
+    struct statfs *mounts;
+    int count = getmntinfo_r_np(&mounts, MNT_NOWAIT);
+    if (count <= 0) return 1;
+    for (int i = 0; i < count; i++) {
+        const char *owners = mounts[i].f_flags & MNT_IGNORE_OWNERSHIP ? "noowners" : "-";
+        printf("%s%c%s%c%s%c", mounts[i].f_mntfromname, 0, mounts[i].f_mntonname, 0, owners, 0);
+    }
+    free(mounts);
+    return fflush(stdout) == 0 ? 0 : 1;
+}
+
+// Whether the image is <run folder>/nfs/disk.img, given in full, and the run folder is ours. Otherwise a short name like
+// "disk.img" would have the guard take the vaults of other accounts for its own. Looks at the run folder only: with nobody
+// to answer the mount below it, that would wait for ever.
+static bool is_image_of_ours(const char *path) {
+    char run_folder[2048];
+    if (path[0] != '/' || (size_t)snprintf(run_folder, sizeof run_folder, "%s", path) >= sizeof run_folder) return false;
+    for (int parts = 0; parts < 2; parts++) {
+        char *name = strrchr(run_folder, '/');
+        if (name == run_folder) return false;
+        *name = '\0';
+    }
+    struct stat found;
+    return lstat(run_folder, &found) == 0 && S_ISDIR(found.st_mode) && found.st_uid == getuid();
+}
+
 int main(int argc, char **argv) {
     if (argc < 2 || argc > 3) return 2;
+    if (argc == 2 && strcmp(argv[1], "mounts") == 0) return print_mounts();
     image = argv[1];
+    if (!is_image_of_ours(image)) {
+        fputs("vvault-mount-guard: this is not the image of a vault of this account\n", stderr);
+        return 2;
+    }
     image_name = name_of(image);
     // A server that is gone must not end us.
     signal(SIGPIPE, SIG_IGN);

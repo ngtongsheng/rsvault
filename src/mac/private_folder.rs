@@ -4,10 +4,10 @@
 use std::fs::{self, DirBuilder};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use super::commands::{LS, MOUNT, run, text};
-use super::mount_listing::ignores_owners;
+use super::commands::{LS, run, text};
+use super::mount_listing::MountTable;
 use crate::Error;
 
 const STICKY: u32 = 0o1000;
@@ -57,27 +57,44 @@ pub fn check(folder: &Path, uid: u32) -> Result<(), Error> {
     if only_ours(&folder, uid).is_err() {
         return Err(open("can be opened by other accounts"));
     }
-    if ignores_owners(&run(MOUNT, &[])?, &folder) != Some(false) {
+    if MountTable::read()?.ignores_owners(&folder) != Some(false) {
         return Err(open("is on a disk that ignores who owns a folder"));
     }
     if !allowed(&folder)?.is_empty() {
         return Err(open("has an access list that lets others in"));
     }
-    for above in folder.ancestors().skip(1) {
+    match replaceable_at(&folder, uid, None)? {
+        Some(above) => Err(open(&format!(
+            "can be replaced by other accounts, as {} is open to them",
+            above.display()
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// The first folder above `path` in which another account can put something else in place of what leads to it. Members
+/// of `trusted_group` may write there.
+pub fn replaceable_at(
+    path: &Path,
+    uid: u32,
+    trusted_group: Option<u32>,
+) -> io::Result<Option<PathBuf>> {
+    for above in path.ancestors().skip(1) {
         let metadata = fs::metadata(above)?;
         let mode = metadata.permissions().mode();
-        let written_by_others = mode & 0o022 != 0 && mode & STICKY == 0;
+        let others = match trusted_group == Some(metadata.gid()) {
+            true => 0o002,
+            false => 0o022,
+        };
+        let written_by_others = mode & others != 0 && mode & STICKY == 0;
         let list_lets_others = allowed(above)?
             .iter()
             .any(|entry| REPLACES.iter().any(|right| entry.contains(right)));
         if written_by_others || list_lets_others || ![0, uid].contains(&metadata.uid()) {
-            return Err(open(&format!(
-                "can be replaced by other accounts, as {} is open to them",
-                above.display()
-            )));
+            return Ok(Some(above.to_owned()));
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Whether the access list of `path` lets somebody write to it, replace it or take it away.

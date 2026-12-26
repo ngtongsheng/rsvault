@@ -91,7 +91,8 @@ control_image() {
     CONTROL_AT=$(/sbin/mount | awk -v d="$CONTROL_PART" '$1 == d { sub(/.* on /, ""); sub(/ \(.*/, ""); print }')
 }
 
-# A folder that the other account can write, with the file of a vault "test" in it. Sets SHARED and FILE.
+# A folder that the other account can write, with the file of a vault "test" in it. Sets SHARED and FILE. Vault makes the
+# file readable by its owner only; with "readable" everybody can read it, as they can a file of an older version.
 make_shared_vault() {
     SHARED=$(mktemp -d /Users/Shared/vvault-rt.XXXXXX) || not_run "no shared folder"
     chmod 777 "$SHARED"
@@ -99,6 +100,7 @@ make_shared_vault() {
     FILE="$SHARED/test.rsv"
     printf 'redteam-pw\n' | vv create test --size 32M --quick --path "$FILE" --password-stdin --json >/dev/null ||
         not_run "cannot create a vault in a shared folder"
+    [[ "${1:-}" != readable ]] || chmod 644 "$FILE"
 }
 
 # Ends a command after <seconds>: exit code 142 then.

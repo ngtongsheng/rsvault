@@ -43,9 +43,11 @@ pub fn check_mount_folder(mount: &Path) -> Result<(), Error> {
     }
 }
 
-/// Whether `entry` can turn on: macOS is new enough and the mount folder is empty and closed to others.
+/// Whether `entry` can turn on: macOS is new enough, the mount folder is empty and closed to others, and so is the
+/// program that gets the password.
 pub fn check_on(entry: &VaultEntry) -> Result<(), Error> {
     system::check()?;
+    server_client::program()?;
     server_client::make_folder(entry)
 }
 
@@ -88,7 +90,8 @@ pub fn turn_off(entry: &VaultEntry) -> Result<String, Error> {
 
 /// Takes away what a killed process, a logout or a restart left of a vault that is off.
 pub fn clean_up(entry: &VaultEntry) -> Result<(), Error> {
-    server_client::clean_up(&entry.name).map(drop)
+    server_client::clean_up(&entry.name)?;
+    server_client::say_note(&entry.name)
 }
 
 pub fn on_vaults() -> Result<Vec<OnVault>, Error> {

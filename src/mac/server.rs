@@ -4,7 +4,7 @@
 //! output how that went. It ends when the volume is no longer mounted at its folder, whoever took it away: `off` only
 //! unmounts it.
 
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{self, File, TryLockError};
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
@@ -18,18 +18,20 @@ use fuser::{Config, MountOption, SessionACL, SessionUnmounter};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use super::commands::{MOUNT, RETRY_FOR, UMOUNT, retry, run, text};
+use super::closing_note;
+use super::commands::{RETRY_FOR, UMOUNT, retry, run, text};
 use super::disk_file::DiskFile;
 use super::disk_fs::{DiskFs, UnlockedDisk, lock};
 use super::guarded_disk::GuardedDisk;
 use super::log::Log;
 use super::mount_guard::{MountGuard, News};
-use super::mount_listing::source_at;
+use super::mount_listing::MountTable;
 use super::new_disk::label;
 use super::opening::{AttachedDisk, Opening};
-use super::run_folder::{Mark, RunFolder, Turn, force_unmount};
+use super::run_folder::{self, Mark, RunFolder, Turn, force_unmount};
+use super::served_file::ServedFile;
 use super::{private_folder, system};
-use crate::ops::WARNING_MARK;
+use crate::ops::{WARNING_MARK, default_folder};
 use crate::vault;
 use crate::{Error, ErrorKind};
 
@@ -74,8 +76,9 @@ pub fn serve() -> io::Result<()> {
             if reply(&Reply::On(message)).is_err() {
                 vault.log.line(format_args!("nobody waits for the vault"));
                 force_unmount(&vault.folder)?;
+                return vault.serve_until_off(Expected::Yes);
             }
-            vault.serve_until_off()
+            vault.serve_until_off(Expected::ByOff)
         }
         Err(Error { kind, message }) => reply(&Reply::Failed { kind, message }),
     }
@@ -113,8 +116,18 @@ struct ServedDisk {
     _lock: File,
 }
 
+/// Whether the volume may go away.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Expected {
+    /// We took it away.
+    Yes,
+    /// Only by `off`.
+    ByOff,
+}
+
 struct OpenVault {
     folder: PathBuf,
+    file: ServedFile,
     log: Log,
     events: Receiver<Event>,
     attached: AttachedDisk,
@@ -143,6 +156,7 @@ impl OpenVault {
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o500))?;
 
         let file = open_vault_file(request)?;
+        let served_file = ServedFile::new(&request.file, &file)?;
         let size = vault::usable_bytes(file.metadata()?.len())
             .ok_or_else(|| Error::other(format!("{} is not a vault", request.file.display())))?;
         let (send, events) = mpsc::channel();
@@ -152,7 +166,7 @@ impl OpenVault {
         let (attached, guard, damaged) = match opened {
             Ok(opened) => opened,
             Err(e) => {
-                if let Err(stop) = served.stop() {
+                if let Err(stop) = served.stop(None) {
                     return Err(Error::new(
                         e.kind,
                         format!("{}; cleaning up failed: {stop}", e.message),
@@ -168,24 +182,36 @@ impl OpenVault {
             guard,
             served,
             folder,
+            file: served_file,
         };
         if let Err(e) = vault.served.run.set(Mark::On) {
             force_unmount(&vault.folder)?;
-            vault.serve_until_off()?;
+            vault.serve_until_off(Expected::Yes)?;
             return Err(e.into());
         }
-        let mut message = format!("{name} is on at {}", request.folder.display());
+        let mut warnings = Vec::new();
         if damaged {
-            message.push_str(WARNING_MARK);
-            message.push_str(
+            warnings.push(
                 "the primary vault header is damaged; opened with the backup header at the end of the file. Copy your \
-                 files out and recreate the vault.",
+                 files out and recreate the vault."
+                    .to_owned(),
             );
+        }
+        // It is on, so a note that cannot be read must not make it fail.
+        match run_folder::all().and_then(|all| closing_note::take(&all, name)) {
+            Ok(Some(note)) => warnings.push(format!("when it was closed last, {note}.")),
+            Ok(None) => {}
+            Err(e) => vault.log.line(format_args!("cannot read the note: {e}")),
+        }
+        let mut message = format!("{name} is on at {}", request.folder.display());
+        if !warnings.is_empty() {
+            message.push_str(WARNING_MARK);
+            message.push_str(&warnings.join(" "));
         }
         Ok((vault, message))
     }
 
-    fn serve_until_off(self) -> io::Result<()> {
+    fn serve_until_off(self, expected: Expected) -> io::Result<()> {
         // Fails only when nobody can send any more, and then there is nothing left to serve.
         let ended = self.events.recv();
         let run = &self.served.run;
@@ -202,6 +228,7 @@ impl OpenVault {
             lock(disk).device().take_away();
         }
         self.log.line(format_args!("closes"));
+        let taken_away = expected == Expected::ByOff && !self.served.run.has(Mark::Closing);
         // Still there when the guard ended and not the mount.
         let detached = retry(|| force_unmount(&self.folder)).and_then(|()| self.attached.detach());
         match &detached {
@@ -212,7 +239,7 @@ impl OpenVault {
                 self.guard.leave();
             }
         }
-        detached.and(self.served.stop())
+        detached.and(self.served.stop(Some((self.file, taken_away))))
     }
 }
 
@@ -244,16 +271,16 @@ pub fn already_on(name: &str) -> Error {
 /// Holds a lock on the file as long as it is open, so that no other name or path opens the same vault again.
 fn open_vault_file(request: &OnRequest) -> Result<File, Error> {
     let path = request.file.display();
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&request.file)
+    let file = vault::open_vault_file(&request.file, true)
         .map_err(|e| Error::other(format!("vault file {path}: {e}")))?;
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => Err(Error::new(
             ErrorKind::Conflict,
-            format!("vault file {path} is already on under another name"),
+            format!(
+                "vault file {path} is in use: it is already on under another name, or another program or account holds \
+                 it"
+            ),
         )),
         Err(TryLockError::Error(e)) => {
             Err(Error::other(format!("cannot lock vault file {path}: {e}")))
@@ -323,7 +350,7 @@ impl ServedDisk {
             _lock: lock,
         };
         if let Err(e) = served.run.note_socket() {
-            served.stop()?;
+            served.stop(None)?;
             return Err(e);
         }
         Ok(served)
@@ -385,10 +412,13 @@ impl ServedDisk {
 
     /// Unmounts, saves, forgets the keys and removes the run folder, by which `off` knows that all is done. Goes through
     /// all of it whatever fails, and returns the first error.
-    fn stop(self) -> io::Result<()> {
+    ///
+    /// With the file of a vault that was on, and whether something else than `off` took its volume away, leaves a note
+    /// if the owner has to know about it.
+    fn stop(self, was_on: Option<(ServedFile, bool)>) -> io::Result<()> {
         let nfs = self.run.nfs();
         let unmounter = Mutex::new(self.unmounter);
-        let is_mounted = || io::Result::Ok(source_at(&run(MOUNT, &[])?, &nfs).is_some());
+        let is_mounted = || io::Result::Ok(MountTable::read()?.source_at(&nfs).is_some());
         // By this process, while the session still answers: an `umount` from outside can wait for minutes, as the session
         // ends once the mount is not listed. The image may stay open for a moment after the disk is gone.
         let unmounted = retry(|| {
@@ -415,8 +445,36 @@ impl ServedDisk {
         };
         // With the last reference go the keys. A session that hangs keeps one until this process ends, which is next.
         drop(self.disk);
-        unmounted.and(flushed).and(retry(|| self.run.remove()))
+        let noted = was_on.map_or(Ok(()), |(file, taken_away)| {
+            leave_note(&self.run, &file, taken_away)
+        });
+        unmounted
+            .and(flushed)
+            .and(noted)
+            .and(retry(|| self.run.remove()))
     }
+}
+
+/// Before the run folder goes, as `off` waits for that and then looks for the note.
+fn leave_note(run: &RunFolder, file: &ServedFile, taken_away: bool) -> io::Result<()> {
+    run.set(Mark::Saving)?;
+    let lost = file.keep(
+        &run.vault,
+        &default_folder().map_err(|e| io::Error::other(e.message))?,
+    );
+    let mut notes = Vec::new();
+    if taken_away {
+        notes.push(
+            "something else than Vault took its volume away, such as a forced unmount, a logout or another account; \
+             what programs had not saved then is lost"
+                .to_owned(),
+        );
+    }
+    notes.extend(lost);
+    if notes.is_empty() {
+        return Ok(());
+    }
+    closing_note::leave(&run_folder::all()?, &run.vault, &notes.join("; "))
 }
 
 #[cfg(test)]

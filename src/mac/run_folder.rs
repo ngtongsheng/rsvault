@@ -8,10 +8,10 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use super::commands::{MOUNT, UMOUNT, retry, run, text};
+use super::commands::{UMOUNT, retry, run, text};
 use super::log::Log;
 use super::mount_guard;
-use super::mount_listing::{server_socket_at, source_at};
+use super::mount_listing::MountTable;
 use super::{platform, private_folder};
 
 /// Spotlight leaves a folder with this ending alone.
@@ -37,21 +37,25 @@ pub enum Mark {
     Closing,
     /// The unmount of `off` has ended, so no write of the volume can come any more.
     Unmounted,
+    /// The volume is closed, and the vault file is being saved under another name, which can take long.
+    Saving,
 }
 
 impl Mark {
-    const ALL: [Self; 3] = [Self::On, Self::Closing, Self::Unmounted];
+    const ALL: [Self; 4] = [Self::On, Self::Closing, Self::Unmounted, Self::Saving];
 
     fn name(self) -> &'static str {
         match self {
             Self::On => "on",
             Self::Closing => "closing",
             Self::Unmounted => "unmounted",
+            Self::Saving => "saving",
         }
     }
 }
 
-fn all() -> io::Result<PathBuf> {
+/// The folder of all run folders.
+pub fn all() -> io::Result<PathBuf> {
     Ok(platform::app_dir()?.join(ALL))
 }
 
@@ -163,7 +167,8 @@ impl RunFolder {
 
     /// Writes down where the server listens, to remove that after a crash.
     pub fn note_socket(&self) -> io::Result<()> {
-        let socket = server_socket_at(&run(MOUNT, &[])?, &self.nfs())
+        let socket = MountTable::read()?
+            .server_socket_at(&self.nfs())
             .ok_or_else(|| io::Error::other("the NFS mount is not in the mount table"))?;
         fs::write(self.path.join(SOCKET), text(&socket)?)
     }
@@ -231,7 +236,7 @@ impl RunFolder {
         // that opening may be at it too. Nothing here may look at `nfs` itself before it is unmounted: with nobody to
         // answer, that waits in the kernel.
         mount_guard::remove_left_over(text(&self.image())?)?;
-        retry(|| match source_at(&run(MOUNT, &[])?, &nfs) {
+        retry(|| match MountTable::read()?.source_at(&nfs) {
             Some(_) => run(UMOUNT, &["-f", text(&nfs)?]).map(drop),
             None => Ok(()),
         })?;
@@ -252,7 +257,7 @@ impl RunFolder {
 
 /// Takes the volume of a disk away from `folder`, if there is one.
 pub fn force_unmount(folder: &Path) -> io::Result<()> {
-    match source_at(&run(MOUNT, &[])?, folder) {
+    match MountTable::read()?.source_at(folder) {
         Some(source) if source.starts_with("/dev/disk") => {
             run(UMOUNT, &["-f", text(folder)?]).map(drop)
         }

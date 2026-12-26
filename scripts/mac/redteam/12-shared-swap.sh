@@ -1,8 +1,9 @@
 #!/bin/bash
 # The other account can write the folder of the vault file. Before `on` it puts other things in its place, while the
-# vault opens it swaps it in a loop, and while it is on it puts an older copy there.
+# vault opens it swaps it in a loop, and while it is on it puts an older copy there, which it can make of a file that all
+# can read.
 source "$(dirname "$0")/lib.sh"
-make_shared_vault
+make_shared_vault readable
 must_on test
 at="$HOME/vvault/test"
 echo OLD >"$at/state.txt"
@@ -44,9 +45,14 @@ sync
 as_other 30 "mv -f '$FILE' '$FILE.away' && cp '$FILE.old' '$FILE' && chmod 666 '$FILE' && rm -f '$FILE.away' && echo swapped"
 grep -q swapped <<<"$REPLY_OTHER" || not_run "the file was not replaced"
 echo NEWER >"$at/later.txt" && sync
-vv off test --json; echo "off: $?"
-must_on test
+told=$(vv off test --json 2>&1) && through "off said all is well, and what was written is lost: the older copy is there"
+echo "$told"
+saved=$(sed -n 's/.* is saved as \(.*\)\. Add it.*/\1/p' <<<"$told")
+[[ -f "$saved" ]] || through "off fails, but does not say where the changes are"
+[[ "$saved" == "$HOME/vvault/"* && $(stat -f %Lp "$saved") == 600 ]] || through "the saved file is open to others"
+vv add "$saved" --name saved --json || not_run "the saved file cannot be added"
+must_on saved
+at="$HOME/vvault/saved"
 ls "$at"
-[[ $(cat "$at/state.txt") == NEW && -e "$at/later.txt" ]] ||
-    through "off said all is well, and what was written is lost: the older copy is there"
-held "no older copy got in"
+[[ $(cat "$at/state.txt") == NEW && -e "$at/later.txt" ]] || through "what was written is not in the saved file"
+held "nothing else got in, and off says where the changes are"

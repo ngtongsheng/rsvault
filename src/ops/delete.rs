@@ -1,6 +1,6 @@
 //! Deleting a vault: verify its password, turn it off, then remove its folder, file and registry entry.
 
-use std::fs::{self, File};
+use std::fs;
 
 use serde::Serialize;
 use zeroize::Zeroizing;
@@ -48,7 +48,7 @@ impl PendingDelete {
         let remove_file = match password {
             Some(password) => {
                 // Read-only: while the vault is on, the service lets others read its file, not write it.
-                let file = File::open(path)
+                let file = vault::open_vault_file(path, false)
                     .map_err(|e| Error::other(format!("vault file {}: {e}", path.display())))?;
                 vault::unlock(file, password.as_bytes())?;
                 true

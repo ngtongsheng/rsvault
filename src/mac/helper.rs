@@ -9,18 +9,32 @@ use std::path::{Path, PathBuf};
 use super::commands::{ID, run};
 use super::private_folder;
 
+/// `admin`, whose members can write `/Applications` and change any program there is.
+const ADMINISTRATORS: u32 = 80;
+
 /// The program `name` in the folder of the running one.
 pub fn find(name: &str) -> io::Result<PathBuf> {
-    let path = std::env::current_exe()?
-        .canonicalize()?
-        .with_file_name(name);
+    let path = folder(&std::env::current_exe()?.canonicalize()?).join(name);
     let uid = run(ID, &["-u"])?.trim().parse().map_err(io::Error::other)?;
     check(&path, uid)?;
     Ok(path)
 }
 
+#[cfg(not(test))]
+fn folder(running: &Path) -> &Path {
+    running.parent().unwrap_or(running)
+}
+
+/// Cargo runs unit tests from a folder further down than the programs.
+#[cfg(test)]
+fn folder(running: &Path) -> &Path {
+    let has_programs = |folder: &&Path| folder.join("vvault-mount-guard").exists();
+    running.ancestors().find(has_programs).unwrap_or(running)
+}
+
 /// Ours: a file, not a link, that belongs to `uid` or to root and that only its owner can change, and the same for the
-/// folder it is in, as whoever can write there can put another file in its place.
+/// folder it is in, as whoever can write there can put another file in its place. Nor can anybody but an administrator
+/// put something else in place of a folder further up.
 fn check(path: &Path, uid: u32) -> io::Result<()> {
     let refuse = |kind, why: &str| {
         Err(io::Error::new(
@@ -48,6 +62,17 @@ fn check(path: &Path, uid: u32) -> io::Result<()> {
                 "could have been changed by another account, so it is not run",
             );
         }
+    }
+    if let Some(above) = private_folder::replaceable_at(folder, uid, Some(ADMINISTRATORS))? {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "{} could be replaced by another account, as {} is open to them, so it is not run; move Vault to \
+                 /Applications",
+                path.display(),
+                above.display()
+            ),
+        ));
     }
     Ok(())
 }
@@ -97,5 +122,44 @@ mod tests {
         symlink(&program, &link).unwrap();
         assert!(check(&link, uid).is_err(), "a link");
         fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn rm_06_a_program_in_a_folder_that_others_can_replace_is_not_run() {
+        let above = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("vvault-app-{}", std::process::id()));
+        let folder = above.join("Vault.app/Contents/MacOS");
+        private_folder::create(&folder).unwrap();
+        let program = folder.join("helper");
+        fs::write(&program, "").unwrap();
+        mode(&program, 0o755);
+        let uid = private_folder::own_uid(&folder).unwrap();
+        check(&program, uid).unwrap();
+
+        for further_up in [&above, &above.join("Vault.app")] {
+            for open in [0o777, 0o775] {
+                mode(further_up, open);
+                let refused = check(&program, uid).unwrap_err().to_string();
+                let named = format!("as {} is open", further_up.display());
+                assert!(refused.contains(&named), "{open:o}: {refused}");
+            }
+            mode(further_up, 0o755);
+        }
+        // Whoever can write there cannot take away what belongs to others.
+        mode(&above, 0o1777);
+        check(&program, uid).unwrap();
+        fs::remove_dir_all(&above).unwrap();
+    }
+
+    #[test]
+    fn administrators_may_write_the_folder_of_all_apps() {
+        let apps = Path::new("/Applications");
+        let app = apps.join("Vault.app");
+        assert_eq!(fs::metadata(apps).unwrap().gid(), ADMINISTRATORS);
+        let open_to = |group| private_folder::replaceable_at(&app, 0, group).unwrap();
+        assert_eq!(open_to(Some(ADMINISTRATORS)), None);
+        assert_eq!(open_to(None).as_deref(), Some(apps));
     }
 }

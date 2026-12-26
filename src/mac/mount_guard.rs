@@ -4,7 +4,7 @@
 use std::io::{self, BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -48,16 +48,25 @@ fn send(requests: &Requests, line: &str) -> io::Result<()> {
     }
 }
 
+/// The guard, looked for and checked once: it also answers for the mount table, which is read again and again.
+pub fn program() -> io::Result<String> {
+    static FOUND: OnceLock<String> = OnceLock::new();
+    if let Some(found) = FOUND.get() {
+        return Ok(found.clone());
+    }
+    let found = text(&helper::find(PROGRAM)?)?.to_owned();
+    Ok(FOUND.get_or_init(|| found).clone())
+}
+
 /// Unmounts and detaches what a process that is gone left of `image`.
 pub fn remove_left_over(image: &str) -> io::Result<()> {
-    let program = helper::find(PROGRAM)?;
-    run_within(ANSWER, text(&program)?, &[image, "left-over"]).map(drop)
+    run_within(ANSWER, &program()?, &[image, "left-over"]).map(drop)
 }
 
 impl MountGuard {
     /// Returns once it is asked before every mount.
     pub fn start(image: &str, log: &Log, news: impl Fn(News) + Send + 'static) -> io::Result<Self> {
-        let mut process = Command::new(helper::find(PROGRAM)?)
+        let mut process = Command::new(program()?)
             .arg(image)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -146,6 +155,27 @@ impl Drop for MountGuard {
         let _ = self.process.wait();
         if let Some(listener) = self.listener.take() {
             let _ = listener.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rm_08_the_guard_takes_only_an_image_of_its_own_account() {
+        let program = program().unwrap();
+        // The name that ends the path of every image, and a folder of root.
+        for foreign in [
+            "disk.img",
+            "nfs/disk.img",
+            "/disk.img",
+            "/usr/lib/nfs/disk.img",
+        ] {
+            let refused = run_within(Duration::from_secs(10), &program, &[foreign, "left-over"]);
+            let refused = refused.unwrap_err().to_string();
+            assert!(refused.contains("not the image of a vault"), "{refused}");
         }
     }
 }

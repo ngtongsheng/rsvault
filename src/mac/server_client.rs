@@ -3,18 +3,19 @@
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use zeroize::Zeroizing;
 
-use super::commands::{DF, MOUNT, UMOUNT, run, run_within, text};
+use super::closing_note;
+use super::commands::{DF, UMOUNT, run, run_within, text};
 use super::helper;
-use super::mount_listing::source_at;
+use super::mount_listing::MountTable;
 use super::private_folder;
-use super::run_folder::{Mark, RunFolder, Turn};
+use super::run_folder::{self, Mark, RunFolder, Turn};
 use super::server::{OnRequest, Reply, already_on};
 use crate::mount_folder;
 use crate::ops::OnVault;
@@ -29,6 +30,11 @@ const BUSY_FOR: Duration = Duration::from_secs(5);
 /// Longer than the process that serves a vault tries to close it.
 const END_WITHIN: Duration = Duration::from_secs(90);
 const STEP: Duration = Duration::from_millis(20);
+
+/// The program that serves a vault, if no other account can have changed it.
+pub fn program() -> io::Result<PathBuf> {
+    helper::find(PROGRAM)
+}
 
 /// Makes the mount folder new for this opening: macOS can keep a folder as in use after a server died in a mount.
 pub fn make_folder(entry: &VaultEntry) -> Result<(), Error> {
@@ -79,7 +85,7 @@ pub fn turn_on(
     entry: &VaultEntry,
     password: Zeroizing<String>,
 ) -> Result<Result<String, Error>, Error> {
-    let program = helper::find(PROGRAM)?;
+    let program = program()?;
     let mut server = Command::new(&program)
         .arg(SERVE)
         .stdin(Stdio::piped())
@@ -122,8 +128,23 @@ pub fn turn_on(
     }
 }
 
-/// Unmounts the volume, which has the process that serves it close the vault, and waits for that.
+/// Unmounts the volume, which has the process that serves it close the vault, and waits for that. Fails, with the vault
+/// off, if there is something that its owner has to know.
 pub fn turn_off(name: &str) -> Result<String, Error> {
+    let done = close(name)?;
+    say_note(name)?;
+    Ok(done)
+}
+
+/// Fails with the note about the last closing of a vault that is off, if there is one. It is said once.
+pub fn say_note(name: &str) -> Result<(), Error> {
+    match closing_note::take(&run_folder::all()?, name)? {
+        Some(note) => Err(Error::other(format!("{name} is off, but {note}"))),
+        None => Ok(()),
+    }
+}
+
+fn close(name: &str) -> Result<String, Error> {
     let mut served = None;
     for run in RunFolder::find(name)? {
         if run.is_served()? {
@@ -146,13 +167,16 @@ pub fn turn_off(name: &str) -> Result<String, Error> {
         .folder()?
         .ok_or_else(|| Error::other(format!("{name}: its folder is not known")))?;
     unmount(name, &run, &folder)?;
-    let deadline = Instant::now() + END_WITHIN;
+    let mut deadline = Instant::now() + END_WITHIN;
     while run.exists() {
         if !run.is_served()? && run.exists() {
             clean_up(name)?;
             return Err(Error::other(format!(
                 "{name} is off, but its process ended with an error; turn it on again and check your last changes"
             )));
+        }
+        if run.has(Mark::Saving) {
+            deadline = Instant::now() + END_WITHIN;
         }
         if Instant::now() > deadline {
             return Err(Error::other(format!(
@@ -177,7 +201,7 @@ fn unmount(name: &str, run_folder: &RunFolder, folder: &Path) -> Result<(), Erro
     // Without Disk Arbitration, where the guard refuses.
     while let Err(e) = run(UMOUNT, &[text(folder)?]) {
         // Another account may have unmounted it by force.
-        if source_at(&run(MOUNT, &[])?, folder).is_none() {
+        if MountTable::read()?.source_at(folder).is_none() {
             break;
         }
         if Instant::now() > deadline {

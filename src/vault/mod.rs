@@ -5,9 +5,10 @@ mod crypto;
 mod header;
 mod inspect;
 mod new_vault;
+mod vault_file;
 
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
@@ -17,6 +18,7 @@ use crypto::{MasterKey, SectorCipher};
 pub use header::VaultKind;
 use header::{AAD_LEN, BACKUP_LEN, DATA_OFFSET, HEADER_LEN, Header};
 pub use inspect::inspect;
+pub use vault_file::{create_vault_file, open_vault_file};
 
 const HEADER_BLOCKS: u64 = DATA_OFFSET / BLOCK_SIZE as u64;
 const BACKUP_BLOCKS: u64 = BACKUP_LEN / BLOCK_SIZE as u64;
@@ -168,7 +170,7 @@ pub fn create(
 
     let encoded = header.encode();
     let cipher = SectorCipher::new(&master)?;
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    let mut file = create_vault_file(path)?;
     let written = (|| {
         file.set_len(file_len)?;
         fill_data_area(&mut file, &cipher, data_sectors, fill)?;

@@ -269,6 +269,43 @@ fn two_vaults_are_on_at_once_and_one_file_only_once() {
 
 #[test]
 #[ignore = "mounts a real volume"]
+fn the_owner_is_told_when_a_file_was_replaced_or_a_volume_taken_away() {
+    let home = Home::new("told");
+    home.create("a");
+    let older = fs::read(home.file("a")).unwrap();
+    home.on("a");
+    fs::write(home.folder("a").join("new.txt"), "new").unwrap();
+    fs::remove_file(home.file("a")).unwrap();
+    fs::write(home.file("a"), &older).unwrap();
+    let told = home.fails(&["off", "a"]);
+    let saved = told
+        .split_once("is saved as ")
+        .and_then(|(_, rest)| rest.split_once(". Add it"))
+        .expect(&told)
+        .0;
+    assert_eq!(home.ok(&["off", "a"]), "a is not on\n");
+    home.assert_nothing_left();
+    assert!(fs::read(home.file("a")).unwrap() == older);
+    home.ok(&["add", saved, "--name", "b"]);
+    home.on("b");
+    assert_eq!(fs::read(home.folder("b").join("new.txt")).unwrap(), b"new");
+
+    let folder = home.folder("b").display().to_string();
+    printed("/sbin/umount", &["-f", &folder]);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !home.left().is_empty() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(100));
+    }
+    let said = home.run(&["on", "b", "--password-stdin"]);
+    let said = String::from_utf8([said.stdout, said.stderr].concat()).unwrap();
+    assert!(said.contains("took its volume away"), "{said}");
+    assert_eq!(fs::read(home.folder("b").join("new.txt")).unwrap(), b"new");
+    home.off("b");
+    home.assert_nothing_left();
+}
+
+#[test]
+#[ignore = "mounts a real volume"]
 fn a_vault_in_use_stays_on() {
     let home = Home::new("busy");
     home.create("a");

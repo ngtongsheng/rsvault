@@ -14,7 +14,6 @@ pub const FSCK_EXFAT: &str = "/sbin/fsck_exfat";
 pub const HDIUTIL: &str = "/usr/bin/hdiutil";
 pub const ID: &str = "/usr/bin/id";
 pub const LS: &str = "/bin/ls";
-pub const MOUNT: &str = "/sbin/mount";
 pub const NEWFS_EXFAT: &str = "/sbin/newfs_exfat";
 pub const SW_VERS: &str = "/usr/bin/sw_vers";
 pub const UMOUNT: &str = "/sbin/umount";

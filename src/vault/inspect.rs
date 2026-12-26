@@ -1,16 +1,15 @@
 //! What a vault file is, as far as its header tells without the password.
 
-use std::fs::File;
 use std::path::Path;
 
 use super::header::{BACKUP_LEN, DATA_OFFSET, HEADER_LEN, Header};
-use super::{VaultError, VaultKind, read_header_copy};
+use super::{VaultError, VaultKind, open_vault_file, read_header_copy};
 use crate::block::BLOCK_SIZE;
 
 /// The kind of the vault file at `path`, from the first header copy that fits the file. Nothing here is authenticated:
 /// it says what to offer, and only `unlock` says that the file is sound.
 pub fn inspect(path: &Path) -> Result<VaultKind, VaultError> {
-    let mut file = File::open(path)?;
+    let mut file = open_vault_file(path, false)?;
     let length = file.metadata()?.len();
     let check = |bytes: [u8; HEADER_LEN]| {
         let header = Header::decode(&bytes)?;
