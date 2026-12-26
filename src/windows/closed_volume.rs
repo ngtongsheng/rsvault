@@ -21,7 +21,7 @@ use crate::windows::hidden_volume::Marker;
 use crate::windows::new_volume_list::{NewVolumeList, Registry};
 use crate::windows::storage::{Disk, Storage};
 
-/// Windows can lose the mark while the disk is offline; every try sets it again.
+/// Windows can lose the mark while the disk is offline; every restart sets it again.
 const TRIES: usize = 5;
 const VOLUME_WAIT: Duration = Duration::from_secs(30);
 const LOOK_AGAIN: Duration = Duration::from_millis(20);
@@ -29,8 +29,6 @@ const LOOK_AGAIN: Duration = Duration::from_millis(20);
 const PROBE: &str = "vvault";
 
 const VOLUME_KEYS: &str = r"HKLM\SYSTEM\CurrentControlSet\Enum\STORAGE\Volume";
-/// `DeviceCharacteristics`: a portable device.
-const PORTABLE: &str = "0x40000";
 /// The interface that every volume has.
 const VOLUME_INTERFACE: &str = "{53f5630d-b6bf-11d0-94f2-00a0c91efb8b}";
 
@@ -50,8 +48,7 @@ enum Answer {
 
 /// The steps on the volume, so that their order can be tested without one.
 trait Steps {
-    fn mark_portable(&self) -> io::Result<()>;
-    /// Ends every handle to the volume and starts it again with the list for `access`.
+    /// Ends every handle to the volume and starts it again as a portable one, with the list for `access`.
     fn restart(&self, access: Access) -> io::Result<()>;
     fn open_path(&self) -> io::Result<Answer>;
     fn list(&self) -> io::Result<String>;
@@ -60,13 +57,11 @@ trait Steps {
 fn close(volume: &impl Steps, owner: &str) -> io::Result<()> {
     let mut seen = Vec::new();
     for _ in 0..TRIES {
-        volume.mark_portable()?;
         volume.restart(Access::NoDelete)?;
         if volume.open_path()? != Answer::Refused {
             seen.push("Windows does not check the list for paths".to_owned());
             continue;
         }
-        volume.mark_portable()?;
         volume.restart(Access::Closed)?;
         // Only the list tells these two starts apart, so it was the list that refused.
         let answer = volume.open_path()?;
@@ -206,31 +201,22 @@ impl Volume<'_> {
 }
 
 impl Steps for Volume<'_> {
-    fn mark_portable(&self) -> io::Result<()> {
-        let out = hidden_process::command(hidden_process::REG)?
-            .args(["add", &self.key, "/v", "DeviceCharacteristics", "/t"])
-            .args(["REG_DWORD", "/d", PORTABLE, "/f"])
-            .output()?;
-        if out.status.success() {
-            Ok(())
-        } else {
-            Err(io::Error::other(format!(
-                "cannot mark the volume as portable: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            )))
-        }
-    }
-
     fn restart(&self, access: Access) -> io::Result<()> {
         let HiddenDisk { storage, disk, .. } = self.hidden;
-        storage.offline(disk)?;
-        self.wait("go away", |answer| answer.is_none())?;
         let descriptor = device_list::descriptor(access, self.owner)?;
-        self.hidden.new_volumes.during(&descriptor, || {
-            storage.online(disk)?;
-            // Windows reads the settings when the volume starts.
-            self.wait("come back", |answer| answer.is_some())
-        })
+        self.hidden.new_volumes.restart(
+            &self.key,
+            &descriptor,
+            || {
+                storage.offline(disk)?;
+                self.wait("go away", |answer| answer.is_none())
+            },
+            || {
+                storage.online(disk)?;
+                // Windows reads the settings when the volume starts.
+                self.wait("come back", |answer| answer.is_some())
+            },
+        )
     }
 
     fn open_path(&self) -> io::Result<Answer> {
@@ -283,7 +269,6 @@ mod tests {
         /// Starts of the volume at which Windows loses the mark.
         loses_mark: usize,
         fails_to_restart: bool,
-        marked: Cell<bool>,
         access: Cell<Option<Access>>,
         restarts: RefCell<Vec<Access>>,
     }
@@ -294,7 +279,6 @@ mod tests {
                 checks_paths: true,
                 loses_mark: 0,
                 fails_to_restart: false,
-                marked: Cell::new(false),
                 access: Cell::new(None),
                 restarts: RefCell::new(Vec::new()),
             }
@@ -302,18 +286,13 @@ mod tests {
     }
 
     impl Steps for Fake {
-        fn mark_portable(&self) -> io::Result<()> {
-            self.marked.set(true);
-            Ok(())
-        }
         fn restart(&self, access: Access) -> io::Result<()> {
             if self.fails_to_restart {
                 return Err(io::Error::other("offline"));
             }
             let lost = self.restarts.borrow().len() < self.loses_mark;
             self.restarts.borrow_mut().push(access);
-            let marked = self.marked.replace(false) && !lost;
-            self.access.set(marked.then_some(access));
+            self.access.set((!lost).then_some(access));
             Ok(())
         }
         fn open_path(&self) -> io::Result<Answer> {

@@ -66,6 +66,7 @@ impl Attachments {
             self.log
                 .write(&format!("on {label}: portal not listed: {e}"));
         }
+        self.new_volumes.put_back()?;
         mount::attach(server, label, mount_point, owner, &self.new_volumes).inspect_err(|_| {
             if let Err(e) = self.detach(server.iqn(), server.port()) {
                 self.log
