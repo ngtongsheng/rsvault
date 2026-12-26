@@ -335,6 +335,15 @@ Found on 2026-12-22 in the code released as v0.1.0. Fixed after that release.
   short (8.3) names; the error shows the path to use.
 - Test: `mount::tests::rejects_a_folder_on_a_mapped_drive_letter`. Status: fixed, local tests only.
 
+### RT-16 A shared vault's volume is open to every local account
+- Severity: **high** if not closed (A1, A3). Found while planning shared vaults, never released.
+- Attacker: T1, any local account. Precondition: a shared vault is on. exFAT has no access lists, and Windows does not check
+  the list of an ordinary volume for paths on it.
+- Fix: the service closes the volume before it shows a filesystem (`src/windows/closed_volume.rs`), see "A shared vault on
+  Windows" in [architecture.md](architecture.md).
+- Test: `RT-16-shared-*.ps1`. Each case also attacks the volume without the protection and must succeed there. Status:
+  closed on a hosted Windows Server 2025; Windows 11 is still to be tested.
+
 ## Security notes
 
 Moved to [SECURITY.md](../SECURITY.md).

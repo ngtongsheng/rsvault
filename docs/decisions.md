@@ -323,3 +323,38 @@ one 512-byte write to the last sector of the disk was taken, where a full volume
   guard.
 
 Rejected: holding early writes until the owner has the volume, as the attacker's could end up in it.
+
+## 2026-12-26 · shared vaults on Windows: the volume is closed over iSCSI
+The method of the spike works over the real iSCSI connection, with two changes. Tested with the installed service on a hosted
+Windows Server 2025 (build 26100.34034), not on a Windows 11 PC, which is still to do before the release.
+
+- **A right list proves nothing.** On that build the list read back exactly as wanted, and another account still read a file.
+  Windows has a second setting there, `HotplugSecureOpen`, 0 by default: only when it is 1, or not there at all, the list
+  is checked for paths. The service sets it to 1 while the volume starts. It also starts the volume first with a list that
+  keeps the service itself from deleting, and goes on only if Windows then refuses it. So a Windows that behaves
+  differently again keeps the vault off instead of open.
+- **The portable mark must not stay.** Windows uses the volume's registry key again for the next vault. With the mark left
+  in it, an NTFS vault started with Windows' list for portable volumes, and another account read its raw volume. The
+  existing case RT-08 found it. The mark is now taken back like the two settings, after a crash too, and before any vault
+  turns on.
+
+**Results** (`scripts/redteam/cases/RT-16-*.ps1`, everything twice)
+- 25 attacks each by another member and by an outsider: all access denied. Without the protection 19 of 19 path attacks
+  worked. The disk itself still opens without data access, so its existence and size show.
+- Race while a vault turns on: 0 of 70 rounds opened or planted a file, the attacker found the volume in all 70. Without
+  the protection 20 of 20.
+- Lost connection: 10 of 10 gave the attacker nothing and the owner went on working. Windows kept the closed volume each
+  time. In 2 more an administrator had opened the volume before: the service closed it and older handles died.
+- Killing the service in between: the settings and the mark were back after its next start.
+- Files made on a Mac had the right hashes on Windows, and the other way round.
+
+**Limits, for the docs**
+- An administrator who takes the disk offline and online opens the volume to every account until the next `on` or login.
+- Services that run as SYSTEM, such as indexing and backup, can read the vault, as with NTFS.
+- While a shared vault turns on, another portable drive that starts in the same moment gets the vault's list and stays
+  closed to other accounts until it is plugged in again.
+- Not tested: Windows 11, sleep, a connection that stays away until Windows drops the disk, and policies for removable
+  drives.
+
+Rejected: a first list with the owner alone. It also kept Windows from taking the disk offline, so the vault could neither
+open nor be detached.
