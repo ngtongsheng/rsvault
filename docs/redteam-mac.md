@@ -22,7 +22,7 @@ away. The rest are ways to disturb the owner. No high or medium finding is open.
 | RM-06 | Medium | App swapped after the check: a planted program gets the password | `14` | Fixed |
 | RM-03 | Low | Force takes a vault off | `06`, `16` | Open, the owner is told |
 | RM-07 | Low | Another account can write lines into the mount list that Vault trusts | `17`, `20` | Fixed |
-| RM-08 | Low | Another account's mount guard keeps vaults off | `16` | Fixed for our guard; others can still refuse |
+| RM-08 | Low | Another account's mount guard keeps vaults off | `16` | Partly fixed; others can still refuse |
 | RM-09 | Low | A named pipe in place of a vault file hangs `status` and `on` | `11` | Fixed |
 | RM-10 | Low | An account that can only read a vault file can keep it off | `10` | Fixed |
 | RM-01 | Low | Vault files can be read by all (mode 0644) | seen | Fixed |
@@ -74,7 +74,8 @@ What stays open is in [debt.md](debt.md) with its reason. The findings below des
   more than it holds.
 - **How to fix.** Walk the folders above, as `private_folder::check` does for a mount folder, and refuse with the same
   words before the password is asked for.
-- **Fixed.** Every folder above the app is checked, before the password is asked for. Administrators may write there. Tests
+- **Fixed.** Every folder above the app is checked before the password is read; the window has asked for it by
+  then, but passes it to no program. Administrators may write there. Tests
   `rm_06_*` in `src/mac/helper.rs` and `14`.
 
 ### RM-03 · Low · Force takes a vault off
@@ -108,7 +109,9 @@ What stays open is in [debt.md](debt.md) with its reason. The findings below des
   can refuse mounts in this way through Disk Arbitration; Vault's own helper only makes it easy.
 - **How to fix.** The refusal cannot be prevented. Let the error name who refused, and have the guard take only a full
   path in a folder of its own account.
-- **Fixed for Vault's guard.** It takes only a full path in a run folder of its own account. Test `rm_08_*` in
+- **Partly fixed.** The guard takes only a full path in a folder of its own account, so `disk.img` no longer stands for
+  every vault. Tried once more after the fix: an account that copies the name of the run folder, which the mount table
+  shows, into a folder of its own still gets the guard to take that vault off. That is no more than RM-03 allows. Test `rm_08_*` in
   `src/mac/mount_guard.rs` and `16`. An account that writes a program of its own can still refuse. No public
   call of macOS names it, so the error only says that somebody may.
 
