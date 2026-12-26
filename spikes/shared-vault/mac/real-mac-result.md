@@ -5,9 +5,19 @@ race here. In every round of "grab" the owner's opening worked. What stays open 
 renaming, names in the first folder (up to 3 in 20 openings under attack), and a server that dies during a mount, after which
 macOS may not mount in that folder again until the Mac is restarted.
 
-**State of the evidence.** The last version of the guard and of the attacks was not run in full: after some 200 kills in one day
-this Mac no longer attached disk images reliably. After a restart, `attacks protected`, `races protected` and `races plain` have
-to run again. Below, "first version" is the code before that, "last version" the one here.
+**State of the evidence.** Below, "first version" is the code before the guard's log and the newer attacks, "last version" the one
+here. "Last version, full run" is one run of each command on 2026-12-26, after a restart of the Mac.
+
+- **Measured on the last version, full run:** `attacks protected`, `races protected` and `races plain`. No result was unexpected, and
+  no content was read from a protected vault. Names of the first folder came out in 1 of 20 rounds of swarm.
+- `races protected` still ended with exit code 137. **That came from the script, not from the vault or an attack:** its own time limit
+  went off by mistake while the script was ending, after "0 results were not as expected". The other two had the same fault and
+  exit code 0 by luck. It is fixed in `privacy.sh`: the old lines failed so in 39 of 300 tries by themselves, the new ones in 0 of 300.
+- **Run again with the fixed script, same day, same boot:** `races protected` ended with exit code 0 and 0 unexpected results. No
+  content was read. The attacker got one mount that listed names, in 1 of 20 rounds of steal (6 names, 4 files read, all zeros);
+  this one was not traced. None in swarm, flood, grab or the 30 further kills.
+- `attacks plain` then ran on the last version too: exit code 0, 0 unexpected, content read in the ways expected.
+- **Inferred:** that no content can come out by a mount after a kill. No attacker was seen to get a mount after a kill, see the end.
 
 Tested with `privacy.sh` on a real Mac with SIP on. The attacker is a second standard account without administrator rights. Its
 processes run inside the owner's session at the screen, where macOS gives rights over disks that a remote login lacks.
@@ -118,8 +128,21 @@ Later runs, in which the attacker reads every file after a mount, compares it wi
 | Protected, swarm | 20 | none | 1, 0 (names 1) | 10 openings failed, 10 lost the volume |
 | Protected, swarm, last version | 20 | none | 0, 0 | 13 openings failed, 7 lost the volume |
 
+Last version, full run:
+
+| | Rounds | Nodes opened | Mounts, bytes of content | Owner |
+|---|---|---|---|---|
+| Plain, grab | 8 | all four | 247, 40,490,216 | no round went through |
+| Plain, steal | 3 | all four | 43, 7,048,904 | 1 round failed |
+| Plain, flood | 3 | all four | 0, 0 | no round went through |
+| Protected, grab | 20 | none | 0, 0 | all 20 opened and closed |
+| Protected, steal | 20 | none | 0, 0 | 1 opening failed, 19 lost the volume |
+| Protected, swarm | 20 | none | **1**, 0 (names 1) | 2 openings failed, 17 lost the volume |
+| Protected, flood | 20 | none | 0, 0 | all 20 opened and closed |
+
 The attacker in the older runs could stop asking when one answer never came. The last version goes on after a second. The part that
-reads and counts was tested on ordinary folders only, **not yet on a plain vault**.
+reads and counts is now seen to work on a plain vault: each of the 292 mounts there, two in the kill race included, gave 163,928
+bytes that it knew. The one mount of the protected vault gave 6 names and 4 files, read to the end without an error, all zeros.
 
 On a plain vault "flood" holds itself up, so it proves less than grab there; the content came out through the nodes each time.
 
@@ -134,13 +157,14 @@ the 12 rounds, and the files were intact afterwards. So the zeros do keep the co
 ## What is left open
 
 - **Names in the first folder.** If somebody gets in between the guard's two requests, their mount shows the names, sizes and
-  dates in the first folder for a moment, and no content. Seen in 4 of the 90 rounds of steal above, 1 of 40 of swarm, 0 of
-  40 of flood (1 of 40 with earlier versions) and 0 of 40 of grab. It needs no crash. Three such mounts were traced, see below.
+  dates in the first folder for a moment, and no content. Seen in 5 of 130 rounds of steal, rerun included, 2 of 80 of swarm, 0 of
+  80 of flood (1 of 40 with earlier versions) and 0 of 80 of grab. It needs no crash. Four such mounts were traced, see below.
   Hiding the names until the owner has the volume was tried: the owner then saw an empty folder, as macOS keeps the first folder
   from the mount. That was taken out again.
 - **A server that dies during the mount** can leave macOS with a mount that no longer exists. See below.
 - **Closing by force and renaming** are possible for a console user, as on macOS 26. Programs lose the folder.
-- **Holding up an opening.** With 64 requests waiting all the time an opening took up to 7 s. Forcing the volume off again and
+- **Holding up an opening.** With 64 requests waiting all the time an opening took up to 7 s. In the last run of swarm the mount
+  of one opening took 21 s; the log shows two openings per race, so others may have taken longer. Forcing the volume off again and
   again made openings fail. After somebody got in between, the volume can be marked as in use and that opening can fail.
 - **A guard that does not answer.** Disk Arbitration waits about 10 s for a stopped guard and then goes ahead. The unmount then
   worked, the mount elsewhere failed, as the boot region is hidden. Another account cannot stop the guard; root and the owner can.
@@ -166,20 +190,33 @@ read the disk itself, every second time while still doing so.
 | Guard alive, first version, again | 20 | 0 | **2** | 2 | 0 |
 | Guard alive, later runs | 75 | 46 | 0 | 0 | 0 |
 | Guard alive, last version | 24 | 16 | 0 | 0 | 0 |
+| Guard alive, last version, full run | 15 | 10 | 0 | 0 | 0 |
 | Guard killed too, first version | 10 | 0 | 0 | 0 | 0 |
 | Guard killed too, first version, again | 10 | 0 | **1** | 1 | 0 |
 | Guard killed too, later runs | 35 | 10 | 1 | 1 | 0 |
 | Guard killed too, last version | 12 | 8 | 0 | 0 | 0 |
+| Guard killed too, last version, full run | 15 | 10 | 0 | 0 | 0 |
 
 Left out are kills after macOS had stopped mounting in the folder, as nobody can get in then; a few of the 75 may still be such.
 In 30 of the 46 hot ones the attacker asked little, as its requests hung, and in the 10 with the guard killed this is not known.
 Still earlier versions of the guard gave 3 mounts in 120 kills, later 0 in 120, and 1 in 20 with the guard killed; names only. Thirty more kills with the guard alive, in which the attacker forced the volume off before the kill,
 gave no mount either.
 
+**What the 30 kills of the full run show, and what not.** The attacker got a mount in 0 of 30, so no names and no content, and it
+opened no node. In 20 of them the owner had used all files before; the other 10 fell into the opening.
+
+- They show that this attacker did not get in after a kill, with or without the guard.
+- They do **not** show that a mount after a kill would hold only zeros. There was no such mount to look into.
+- The attacker was slowed down: 38 and 47 times in the two sets of 15 it waited a full second for an answer that did not come. In the
+  20 rounds of grab that never happened, so most of it was probably after the kills, where it had only some 4 s each time.
+- The plain vault gives no comparison here. Its 2 mounts with content in the kill race both came while round 1 was still opening,
+  **before** the kill. Content through nodes and folder came out in that race, but the log does not say whether before or after a kill.
+- The single crash in `attacks protected` shows nothing either: the disk was already gone when the attacker asked for it.
+
 **Seen:**
 
-- Three mounts were traced by the clock: one each in a steal, a swarm and a kill race. In all three the server was alive, the files
-  were still withheld, and the guard had just let one request through (54, 92 and 100 ms before). It was the attacker's, not its own.
+- Four mounts were traced by the clock: one in a steal, two in swarms (one of them in the full run) and one in a kill race. In all four
+  the server was alive, the files were still withheld, and the guard had just let one request through (45, 54, 92 and 100 ms before). It was the attacker's, not its own.
   The one in the kill race came **before** that round's kill. So these are the same hole as in the races above.
 - All mounts showed names of the first folder and only zeros in the files. No node was ever opened by the attacker.
 - With the vault open and hot, the device gave zeros for the boot region in 400 of 400 reads during writes, and right after server
@@ -190,25 +227,35 @@ gave no mount either.
 
 - That the three mounts of the other person's run had the same cause. Their times were not logged.
 - That content cannot come out by a mount after a kill. The server shows files only after the device was seen to give zeros for the
-  boot region, and a dead server cannot give it again. 32 hot kills with a busy attacker and 18 without a guard fit that. No
-  attacker's mount after a kill was traced, so there was none to test it on.
+  boot region, and a dead server cannot give it again. 32 hot kills with a busy attacker and 18 without a guard fit that, and so do
+  the 20 hot ones of the full run, with a slower attacker. No attacker's mount after a kill was traced, so there was none to test it on.
 
 **A new problem: macOS can keep a mount that is gone.** Three times in these runs, after a kill, no volume could be mounted in that
 folder any more (`NSCocoaErrorDomain 516`, the file exists), or macOS reported success and the mount table had nothing. Another image
 that got the same disk number did not mount either. A new folder and another number worked. In one case the log shows the kill 75 ms
 after the guard let the owner's mount through. The kills also left some 200 helper processes of macOS behind, and at the end new
-images were not attached within 25 s. A restart should clear it, which was not tried. How likely one kill is to do this is not
-known; it was three times in some 200, with an attacker at work all the time.
+images were not attached within 25 s. After a restart images attached again and all three commands ran through. Whether a restart also
+frees a folder that was blocked was not tried, as each run uses a new one. In the full run it did not happen: after 9 of the 10
+kills during an opening the next opening in the same folder worked, and after the tenth there was none. How likely one kill is to
+do this is not known; it was three times in some 200 before the restart, with an attacker at work all the time.
 
 In L17 the attacker's mounts succeeded 18 times after a kill, without content. The guard ended with its server there, so nobody
 refused. That fits, but was not repeated with that code. Now the guard outlives the server, refuses, unmounts the server's folder
 and detaches the disk. The last version also stops waiting for its own mount when the server is gone; before, it could wait 30 s.
 
-On the plain vault a mount after a kill gave content once in 4 rounds, in one of three runs. Through the nodes and the folder
-content came out in each run.
+In earlier runs of the kill race on the plain vault a mount gave content once in 4 rounds, in one of three runs, and nodes and folder
+in each run. Whether that was before or after the kill was not checked.
 
 ## Runs
 
-`privacy.sh target/release/shared-vault <attacks|races> <plain|protected>`. All four had the expected result with the first version,
-and `races protected` again in the run by somebody else. Since then the guard writes a log with times and stops waiting for a dead
-server, and the races have new attacks. With that code only parts of `races protected` ran (the rows "last version").
+`privacy.sh target/release/shared-vault <attacks|races> <plain|protected>`.
+
+| | First version | Last version, full run |
+|---|---|---|
+| `attacks plain` | as expected | 0 unexpected, exit code 0 |
+| `attacks protected` | as expected | 0 unexpected, exit code 0 |
+| `races plain` | as expected | 0 unexpected, exit code 0 |
+| `races protected` | as expected, twice | 0 unexpected, exit code 137 from the script's time limit (see the top); run again with the script fixed: 0 unexpected, exit code 0 |
+
+Between the two the guard got a log with times and stops waiting for a dead server, and the races got new attacks. The other rows
+"last version" above are from parts of `races protected` before the restart.

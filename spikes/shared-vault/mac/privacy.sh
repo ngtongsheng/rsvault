@@ -25,6 +25,8 @@ job() {
     # Nobody attacked, so nothing may count as held off.
     if [ $status = 125 ]; then
         cat "$base/job.err" >&2
+        # The trap below does not run then.
+        pkill -P "$watchdog"
         kill -9 $$
     fi
     return $status
@@ -44,8 +46,9 @@ export TMPDIR=$temp/
 cd /
 server=
 wrong=0
-# Ends before the job is stopped from outside, which can lose its log.
-(sleep 5400; echo "TOOK TOO LONG"; kill -9 $$) &
+# Ends before the job is stopped from outside, which can lose its log. Only after a full sleep: the trap ends the sleep
+# first, and the rest would then race against the end of this script.
+(sleep 5400 && echo "TOOK TOO LONG" && kill -9 $$) &
 watchdog=$!
 trap 'pkill -P "$watchdog"; kill "$watchdog" 2>/dev/null' EXIT
 
