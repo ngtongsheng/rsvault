@@ -4,7 +4,7 @@ use std::fs::{self, File, OpenOptions};
 use std::path::PathBuf;
 
 use vvault::block::{BLOCK_SIZE, BlockDevice};
-use vvault::vault::{self, Fill, KdfParams, VaultError};
+use vvault::vault::{self, Fill, KdfParams, VaultError, VaultKind};
 
 const PASSWORD: &[u8] = b"dummy password";
 const DATA_OFFSET: usize = 1 << 20;
@@ -38,10 +38,18 @@ impl TempVault {
     }
 
     fn create_filled(name: &str, sectors: u64, kdf: KdfParams, fill: Fill) -> Self {
+        Self::create_as(name, sectors, VaultKind::NATIVE, kdf, fill)
+    }
+
+    fn create_of_kind(name: &str, kind: VaultKind) -> Self {
+        Self::create_as(name, SECTORS, kind, TEST_KDF, Fill::Sparse)
+    }
+
+    fn create_as(name: &str, sectors: u64, kind: VaultKind, kdf: KdfParams, fill: Fill) -> Self {
         let path =
             std::env::temp_dir().join(format!("vvault-test-{}-{name}.rsv", std::process::id()));
         let _ = fs::remove_file(&path);
-        vault::create(&path, PASSWORD, sectors, kdf, fill).unwrap();
+        vault::create(&path, PASSWORD, sectors, kind, kdf, fill).unwrap();
         Self(path)
     }
 
@@ -102,7 +110,15 @@ fn sectors_round_trip_across_reopen() {
 #[test]
 fn create_refuses_to_overwrite() {
     let vault = TempVault::create("overwrite");
-    let err = vault::create(&vault.0, PASSWORD, SECTORS, TEST_KDF, Fill::Sparse).unwrap_err();
+    let err = vault::create(
+        &vault.0,
+        PASSWORD,
+        SECTORS,
+        VaultKind::NATIVE,
+        TEST_KDF,
+        Fill::Sparse,
+    )
+    .unwrap_err();
     assert!(matches!(err, VaultError::Io(e) if e.kind() == std::io::ErrorKind::AlreadyExists));
 }
 
@@ -138,8 +154,8 @@ fn unlock_patched(vault: &TempVault, patch: impl Fn(&mut [u8])) -> VaultError {
 }
 
 #[test]
-fn file_starts_with_v2_magic_and_native_tags() {
-    let vault = TempVault::create("magic");
+fn an_ntfs_vault_starts_with_v2_magic_and_windows_tags() {
+    let vault = TempVault::create_of_kind("magic", VaultKind::Ntfs);
     let raw = fs::read(&vault.0).unwrap();
     assert_eq!(&raw[0..8], b"RSVAULT2");
     assert_eq!(&raw[8..10], &2u16.to_le_bytes());
@@ -338,10 +354,60 @@ fn unknown_magic_is_not_a_vault() {
 
 #[test]
 fn other_os_adapter_is_rejected_before_the_password() {
-    let vault = TempVault::create("adapter");
+    let vault = TempVault::create_of_kind("adapter", VaultKind::Ntfs);
     let err = unlock_patched(&vault, |b| b[12] = 2);
     assert!(matches!(err, VaultError::WrongOs("macos-fuse")));
     assert!(err.to_string().contains("made for another OS"));
+}
+
+#[test]
+fn a_shared_vault_is_marked_exfat_for_any_system_and_opens_here() {
+    let vault = TempVault::create_of_kind("shared", VaultKind::Shared);
+    let raw = fs::read(&vault.0).unwrap();
+    assert_eq!(&raw[0..8], b"RSVAULT2");
+    assert_eq!(&raw[8..10], &2u16.to_le_bytes());
+    assert_eq!(&raw[10..13], &[0, 3, 3], "factor none, exFAT, any system");
+
+    let mut device = vault.unlock(PASSWORD).unwrap();
+    assert_eq!(device.kind(), VaultKind::Shared);
+    device.write_blocks(1, &pattern(5)).unwrap();
+    let mut read = vec![0; BLOCK_SIZE];
+    device.read_blocks(1, &mut read).unwrap();
+    assert_eq!(read, pattern(5));
+}
+
+/// A wrong password tells how far unlock got: only an accepted pair of filesystem and adapter reaches the key
+/// derivation and its tag.
+#[test]
+fn only_ntfs_on_windows_and_exfat_anywhere_reach_the_password() {
+    let vault = TempVault::create_of_kind("pairs", VaultKind::Ntfs);
+    for (guest_fs, adapter) in (0..=4).flat_map(|fs| (0..=4).map(move |adapter| (fs, adapter))) {
+        let err = unlock_raw_patched(&vault, b"not the password", |b| {
+            patch_both(b, |h| h[11..13].copy_from_slice(&[guest_fs, adapter]));
+        })
+        .err()
+        .unwrap();
+        let expected = match (guest_fs, adapter) {
+            (1, 1) if cfg!(not(windows)) => matches!(err, VaultError::WrongOs("windows-iscsi")),
+            (1, 1) | (3, 3) => matches!(err, VaultError::WrongPasswordOrTampered),
+            (1 | 2, 2) => matches!(err, VaultError::WrongOs("macos-fuse")),
+            _ => matches!(err, VaultError::BadHeader(_)),
+        };
+        assert!(expected, "pair {guest_fs}/{adapter}: {err:?}");
+    }
+}
+
+/// The header of an NTFS vault has not moved: apart from the key material it is what a release wrote.
+#[test]
+fn a_new_ntfs_vault_is_laid_out_as_by_v0_3_0() {
+    let sectors = (V030_LEN / BLOCK_SIZE) as u64;
+    let vault = TempVault::create_as("layout", sectors, VaultKind::Ntfs, TEST_KDF, Fill::Sparse);
+    let raw = fs::read(&vault.0).unwrap();
+    assert_eq!(raw.len(), DATA_OFFSET + V030_LEN + BACKUP_LEN);
+    // Magic, version, factor, filesystem and adapter; then data offset and size.
+    for field in [0..PLAIN_CHECKED, 81..97] {
+        assert_eq!(raw[field.clone()], V030[field]);
+    }
 }
 
 #[test]
@@ -364,6 +430,7 @@ fn unlock_time_at_default_params() {
         &vault.0,
         PASSWORD,
         SECTORS,
+        VaultKind::NATIVE,
         KdfParams::default(),
         Fill::Sparse,
     )
@@ -382,24 +449,34 @@ fn unlock_time_at_default_params() {
 
 /// A vault made by the released v0.3.0 (`create --quick --size 8M`, then its own library wrote [`pattern`] to the first
 /// and last sector), cut to the parts that are not zero: header, first sector, last sector and backup header, each
-/// padded to one block. New releases must keep opening it, with the header or the backup alone.
-#[test]
-fn a_vault_made_by_v0_3_0_still_opens_and_reads_back() {
-    const KEPT: &[u8] = include_bytes!("fixtures/v0.3.0-vault.bin");
-    const LEN: usize = 8 << 20;
-    let parts = KEPT.as_chunks::<BLOCK_SIZE>().0;
+/// padded to one block.
+const V030: &[u8] = include_bytes!("fixtures/v0.3.0-vault.bin");
+/// Usable bytes of [`V030`].
+const V030_LEN: usize = 8 << 20;
+
+/// [`V030`] with its zero parts put back.
+fn v030_file() -> Vec<u8> {
+    let parts = V030.as_chunks::<BLOCK_SIZE>().0;
     let [header, first, last, backup] = parts else {
         panic!("fixture holds {} blocks", parts.len());
     };
-    let mut bytes = vec![0; DATA_OFFSET + LEN + BACKUP_LEN];
+    let mut bytes = vec![0; DATA_OFFSET + V030_LEN + BACKUP_LEN];
     for (at, part) in [
         (0, header),
         (DATA_OFFSET, first),
-        (DATA_OFFSET + LEN - BLOCK_SIZE, last),
-        (DATA_OFFSET + LEN, backup),
+        (DATA_OFFSET + V030_LEN - BLOCK_SIZE, last),
+        (DATA_OFFSET + V030_LEN, backup),
     ] {
         bytes[at..at + BLOCK_SIZE].copy_from_slice(part);
     }
+    bytes
+}
+
+/// New releases must keep opening it, with the header or the backup alone.
+#[cfg(windows)]
+#[test]
+fn a_vault_made_by_v0_3_0_still_opens_and_reads_back() {
+    let mut bytes = v030_file();
     let vault = TempVault(
         std::env::temp_dir().join(format!("vvault-test-{}-v0.3.0.rsv", std::process::id())),
     );
@@ -410,14 +487,33 @@ fn a_vault_made_by_v0_3_0_still_opens_and_reads_back() {
         }
         fs::write(&vault.0, &bytes).unwrap();
         let mut device = vault.unlock(PASSWORD).unwrap();
+        assert_eq!(device.kind(), VaultKind::Ntfs);
         assert_eq!(device.primary_header_damaged(), primary_lost);
         let sectors = device.block_count();
-        assert_eq!(sectors, (LEN / BLOCK_SIZE) as u64);
+        assert_eq!(sectors, (V030_LEN / BLOCK_SIZE) as u64);
         for lba in [0, sectors - 1] {
             let mut read = vec![0; BLOCK_SIZE];
             device.read_blocks(lba, &mut read).unwrap();
             assert_eq!(read, pattern(lba as u8), "sector {lba}");
         }
+    }
+}
+
+/// An NTFS vault is refused from its header alone: the wrong password here is never tried.
+#[cfg(not(windows))]
+#[test]
+fn a_vault_made_by_v0_3_0_is_for_another_os_here() {
+    let vault = TempVault(
+        std::env::temp_dir().join(format!("vvault-test-{}-v0.3.0.rsv", std::process::id())),
+    );
+    fs::write(&vault.0, v030_file()).unwrap();
+    for password in [PASSWORD, b"not the password"] {
+        let err = vault.unlock(password).err().unwrap();
+        assert!(
+            matches!(err, VaultError::WrongOs("windows-iscsi")),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("made for another OS"));
     }
 }
 

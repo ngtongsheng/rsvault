@@ -174,7 +174,7 @@ mod tests {
     use super::*;
 
     use crate::block::BLOCK_SIZE;
-    use crate::vault::{self, Fill, KdfParams};
+    use crate::vault::{self, Fill, KdfParams, VaultKind};
     use std::fs::{self, OpenOptions};
     use std::path::{Path, PathBuf};
 
@@ -189,7 +189,7 @@ mod tests {
             t_cost: 1,
             p_cost: 1,
         };
-        vault::create(&path, PASSWORD, 64, kdf, Fill::Random).unwrap();
+        vault::create(&path, PASSWORD, 64, VaultKind::Ntfs, kdf, Fill::Random).unwrap();
         path
     }
 

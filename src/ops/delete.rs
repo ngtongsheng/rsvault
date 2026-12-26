@@ -113,7 +113,7 @@ mod tests {
     use std::os::windows::fs::OpenOptionsExt;
 
     use super::*;
-    use crate::vault::{Fill, KdfParams};
+    use crate::vault::{Fill, KdfParams, VaultKind};
 
     /// The share mode the service holds the file of an on vault with.
     const FILE_SHARE_READ: u32 = 0x0000_0001;
@@ -128,7 +128,7 @@ mod tests {
             t_cost: 1,
             p_cost: 1,
         };
-        vault::create(&path, b"dummy-pass", 64, kdf, Fill::Sparse).unwrap();
+        vault::create(&path, b"dummy-pass", 64, VaultKind::Ntfs, kdf, Fill::Sparse).unwrap();
         let held = OpenOptions::new()
             .read(true)
             .write(true)

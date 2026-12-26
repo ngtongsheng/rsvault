@@ -6,7 +6,7 @@ use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use crate::block::{BLOCK_SIZE, BlockDevice, FileDevice};
-use crate::vault::{self, EncryptedDevice, Fill, KdfParams};
+use crate::vault::{self, EncryptedDevice, Fill, KdfParams, VaultKind};
 
 /// Where the data area starts in a vault file (`docs/format.md`).
 const DATA_OFFSET: u64 = 1 << 20;
@@ -75,7 +75,7 @@ pub fn import(
 ) -> Result<(), Box<dyn Error>> {
     let mut image = FileDevice::open(from)?;
     let sectors = image.block_count();
-    vault::create(to, password, sectors, kdf, fill)?;
+    vault::create(to, password, sectors, VaultKind::NATIVE, kdf, fill)?;
 
     let mut disk = SparseDisk::open(to, password)?;
     let mut sector = ZERO_SECTOR;

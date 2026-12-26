@@ -14,7 +14,7 @@ use vvault::block::BlockDevice;
 use vvault::iscsi::chap::Chap;
 use vvault::iscsi::pdu::{BHS_LEN, Pdu, opcode};
 use vvault::iscsi::{bind_loopback, serve, text};
-use vvault::vault::{self, Fill, KdfParams, VaultError};
+use vvault::vault::{self, Fill, KdfParams, VaultError, VaultKind};
 use zeroize::Zeroizing;
 
 /// A path under the temp dir, removed on drop.
@@ -127,7 +127,15 @@ fn rt_04_unlock_refuses_costs_above_what_any_release_wrote() {
         t_cost: 1,
         p_cost: 1,
     };
-    vault::create(&path.0, PASSWORD, SECTORS, kdf, Fill::Sparse).unwrap();
+    vault::create(
+        &path.0,
+        PASSWORD,
+        SECTORS,
+        VaultKind::NATIVE,
+        kdf,
+        Fill::Sparse,
+    )
+    .unwrap();
     let intact = fs::read(&path.0).unwrap();
 
     for (field, at, cost) in [

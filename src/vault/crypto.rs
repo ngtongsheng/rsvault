@@ -60,7 +60,11 @@ impl Default for KdfParams {
 /// Heap slot kept behind a `Box` so its address never moves while locked.
 /// Page alignment and a whole-page size keep each slot on its own pages, so unlocking one slot cannot
 /// release another slot's lock (the allocator never shares the page with other objects).
-#[repr(align(4096))]
+///
+/// Pages have 4096 bytes on Windows and 16384 on Apple silicon. Windows does not get the larger slot: a process there
+/// may lock only about 200 KiB, which the service shares between all vaults that are on.
+#[cfg_attr(windows, repr(align(4096)))]
+#[cfg_attr(not(windows), repr(align(16384)))]
 struct LockedSlot<T> {
     value: Option<T>,
 }
@@ -286,7 +290,7 @@ mod tests {
     /// primary fails its tag; never more (docs/format.md, header backup).
     #[test]
     fn wrong_password_costs_at_most_two_key_derivations() {
-        use crate::vault::{Fill, create, unlock};
+        use crate::vault::{Fill, VaultKind, create, unlock};
         use std::fs::{self, OpenOptions};
         use std::path::Path;
 
@@ -298,7 +302,7 @@ mod tests {
             t_cost: 1,
             p_cost: 1,
         };
-        create(&path, b"dummy", 64, cheap, Fill::Sparse).unwrap();
+        create(&path, b"dummy", 64, VaultKind::NATIVE, cheap, Fill::Sparse).unwrap();
         let mut raw = fs::read(&path).unwrap();
         raw[100] ^= 0x01;
         fs::write(&damaged, &raw).unwrap();
@@ -321,6 +325,25 @@ mod tests {
         fs::remove_file(&path).unwrap();
         fs::remove_file(&damaged).unwrap();
         assert_eq!(counts, [1, 1, 2]);
+    }
+
+    /// Unlocking releases whole pages, so two keys on one page would leave the other one unlocked. Apple silicon pages
+    /// are larger than the 4096 bytes of x86.
+    #[test]
+    fn two_key_slots_never_share_a_page() {
+        let page = region::page::size();
+        let keys: Vec<_> = (0..4)
+            .map(|_| Locked::new(Zeroizing::new([7u8; MASTER_KEY_LEN])).unwrap())
+            .collect();
+        for key in &keys {
+            let start = ptr::from_ref(key.slot.as_ref()).addr();
+            assert_eq!(start % page, 0, "slot does not start a page of {page}");
+            assert_eq!(
+                size_of_val(key.slot.as_ref()) % page,
+                0,
+                "slot ends inside a page"
+            );
+        }
     }
 
     #[test]

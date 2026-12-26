@@ -12,12 +12,11 @@ use std::path::Path;
 use crate::block::{BLOCK_SIZE, BlockDevice, FileDevice};
 pub use crypto::KdfParams;
 use crypto::{MasterKey, SectorCipher};
-use header::{AAD_LEN, Adapter, BACKUP_LEN, DATA_OFFSET, GuestFs, HEADER_LEN, Header};
+pub use header::VaultKind;
+use header::{AAD_LEN, BACKUP_LEN, DATA_OFFSET, HEADER_LEN, Header};
 
 const HEADER_BLOCKS: u64 = DATA_OFFSET / BLOCK_SIZE as u64;
 const BACKUP_BLOCKS: u64 = BACKUP_LEN / BLOCK_SIZE as u64;
-/// The adapter this build mounts with; vvault is Windows-only today.
-const NATIVE_ADAPTER: Adapter = Adapter::WindowsIscsi;
 
 #[derive(Debug)]
 pub enum VaultError {
@@ -117,6 +116,7 @@ pub fn create(
     path: &Path,
     password: &[u8],
     data_sectors: u64,
+    kind: VaultKind,
     kdf: KdfParams,
     fill: Fill,
 ) -> Result<(), VaultError> {
@@ -132,9 +132,10 @@ pub fn create(
         })?;
 
     let master = crypto::random_master_key()?;
+    let (guest_fs, adapter) = kind.tags();
     let mut header = Header {
-        guest_fs: GuestFs::Ntfs,
-        adapter: NATIVE_ADAPTER,
+        guest_fs,
+        adapter,
         kdf,
         salt: crypto::random_bytes()?,
         nonce: crypto::random_bytes()?,
@@ -203,9 +204,11 @@ fn read_header_copy(file: &mut File, offset: u64) -> io::Result<Option<[u8; HEAD
 fn open_header_copy(
     bytes: &[u8; HEADER_LEN],
     password: &[u8],
-) -> Result<(Header, MasterKey), VaultError> {
+) -> Result<(Header, VaultKind, MasterKey), VaultError> {
     let header = Header::decode(bytes)?;
-    if header.adapter != NATIVE_ADAPTER {
+    let kind = header.kind()?;
+    // macOS has no driver that writes NTFS.
+    if kind == VaultKind::Ntfs && !cfg!(windows) {
         return Err(VaultError::WrongOs(header.adapter.name()));
     }
     let master = crypto::unwrap_master_key(
@@ -216,7 +219,7 @@ fn open_header_copy(
         &header.nonce,
         &bytes[..AAD_LEN],
     )?;
-    Ok((header, master))
+    Ok((header, kind, master))
 }
 
 /// Verifies `password` against the vault header and opens the data area for sector I/O. Falls back to the
@@ -232,13 +235,13 @@ pub fn unlock(mut file: File, password: &[u8]) -> Result<EncryptedDevice, VaultE
         Some(offset) if offset >= DATA_OFFSET => read_header_copy(&mut file, offset)?,
         _ => None,
     };
-    let (header, master, primary_header_damaged) = match open_header_copy(&primary, password) {
-        Ok((header, master)) => (header, master, false),
+    let (opened, primary_header_damaged) = match open_header_copy(&primary, password) {
+        Ok(opened) => (opened, false),
         // An identical backup would fail the same way, so it costs no second key derivation.
         Err(primary_err) => match backup.filter(|backup| *backup != primary) {
             None => return Err(primary_err),
             Some(backup) => match open_header_copy(&backup, password) {
-                Ok((header, master)) => (header, master, true),
+                Ok(opened) => (opened, true),
                 // The backup reached the tag, so its verdict says more than a damaged primary's.
                 Err(VaultError::WrongPasswordOrTampered) => {
                     return Err(VaultError::WrongPasswordOrTampered);
@@ -247,6 +250,7 @@ pub fn unlock(mut file: File, password: &[u8]) -> Result<EncryptedDevice, VaultE
             },
         },
     };
+    let (header, kind, master) = opened;
     if header.data_offset != DATA_OFFSET {
         return Err(VaultError::BadHeader(format!(
             "data offset {}, expected {DATA_OFFSET}",
@@ -273,6 +277,7 @@ pub fn unlock(mut file: File, password: &[u8]) -> Result<EncryptedDevice, VaultE
         inner,
         cipher: SectorCipher::new(&master)?,
         data_sectors: header.data_sectors,
+        kind,
         primary_header_damaged,
     })
 }
@@ -287,10 +292,16 @@ pub struct EncryptedDevice {
     inner: FileDevice,
     cipher: SectorCipher,
     data_sectors: u64,
+    kind: VaultKind,
     primary_header_damaged: bool,
 }
 
 impl EncryptedDevice {
+    /// Which filesystem the disk holds, or gets when it is formatted.
+    pub fn kind(&self) -> VaultKind {
+        self.kind
+    }
+
     /// True when the primary header did not open and the backup did. Unlock does not rewrite the primary.
     pub fn primary_header_damaged(&self) -> bool {
         self.primary_header_damaged

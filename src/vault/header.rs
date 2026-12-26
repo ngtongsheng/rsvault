@@ -21,14 +21,42 @@ pub const HEADER_LEN: usize = AAD_LEN + WRAPPED_KEY_LEN;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuestFs {
     Ntfs,
+    /// Reserved: never written by a release, as is [`Adapter::MacosFuse`].
     Apfs,
+    ExFat,
 }
 
-/// How the OS presents the vault as a folder; a vault opens only where its adapter runs.
+/// How the OS presents the vault as a folder; [`Adapter::Any`] leaves that to the system that opens it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Adapter {
     WindowsIscsi,
     MacosFuse,
+    Any,
+}
+
+/// What a vault is, as told by its filesystem and adapter together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VaultKind {
+    /// NTFS inside; opens on Windows only.
+    Ntfs,
+    /// exFAT inside; opens on Windows and macOS.
+    Shared,
+}
+
+impl VaultKind {
+    /// The kind a new vault gets on this system when nobody asks for another.
+    pub const NATIVE: Self = if cfg!(windows) {
+        Self::Ntfs
+    } else {
+        Self::Shared
+    };
+
+    pub(super) fn tags(self) -> (GuestFs, Adapter) {
+        match self {
+            Self::Ntfs => (GuestFs::Ntfs, Adapter::WindowsIscsi),
+            Self::Shared => (GuestFs::ExFat, Adapter::Any),
+        }
+    }
 }
 
 impl GuestFs {
@@ -36,6 +64,7 @@ impl GuestFs {
         match self {
             Self::Ntfs => 1,
             Self::Apfs => 2,
+            Self::ExFat => 3,
         }
     }
 
@@ -43,6 +72,7 @@ impl GuestFs {
         match code {
             1 => Ok(Self::Ntfs),
             2 => Ok(Self::Apfs),
+            3 => Ok(Self::ExFat),
             _ => Err(VaultError::BadHeader(format!(
                 "unknown guest filesystem {code}"
             ))),
@@ -55,6 +85,7 @@ impl Adapter {
         match self {
             Self::WindowsIscsi => 1,
             Self::MacosFuse => 2,
+            Self::Any => 3,
         }
     }
 
@@ -62,6 +93,7 @@ impl Adapter {
         match code {
             1 => Ok(Self::WindowsIscsi),
             2 => Ok(Self::MacosFuse),
+            3 => Ok(Self::Any),
             _ => Err(VaultError::BadHeader(format!("unknown adapter {code}"))),
         }
     }
@@ -70,6 +102,7 @@ impl Adapter {
         match self {
             Self::WindowsIscsi => "windows-iscsi",
             Self::MacosFuse => "macos-fuse",
+            Self::Any => "any",
         }
     }
 }
@@ -88,6 +121,23 @@ pub struct Header {
 }
 
 impl Header {
+    /// The pairs that exist: NTFS with windows-iscsi and exFAT with any system. The reserved macos-fuse adapter reads
+    /// as made for another OS, every other mix as damage.
+    pub fn kind(&self) -> Result<VaultKind, VaultError> {
+        match (self.guest_fs, self.adapter) {
+            (GuestFs::Ntfs, Adapter::WindowsIscsi) => Ok(VaultKind::Ntfs),
+            (GuestFs::ExFat, Adapter::Any) => Ok(VaultKind::Shared),
+            (GuestFs::Ntfs | GuestFs::Apfs, Adapter::MacosFuse) => {
+                Err(VaultError::WrongOs(self.adapter.name()))
+            }
+            (guest_fs, adapter) => Err(VaultError::BadHeader(format!(
+                "guest filesystem {} does not go with adapter {}",
+                guest_fs.code(),
+                adapter.name()
+            ))),
+        }
+    }
+
     pub fn encode(&self) -> [u8; HEADER_LEN] {
         let mut out = [0; HEADER_LEN];
         let fields: [&[u8]; 13] = [
@@ -213,6 +263,19 @@ mod tests {
         let bytes = header.encode();
         assert_eq!(&bytes[11..13], &[2, 2]);
         assert_eq!(Header::decode(&bytes).unwrap(), header);
+    }
+
+    #[test]
+    fn shared_tags_round_trip() {
+        let header = Header {
+            guest_fs: GuestFs::ExFat,
+            adapter: Adapter::Any,
+            ..sample()
+        };
+        let bytes = header.encode();
+        assert_eq!(&bytes[11..13], &[3, 3]);
+        assert_eq!(Header::decode(&bytes).unwrap(), header);
+        assert_eq!(header.kind().unwrap(), VaultKind::Shared);
     }
 
     #[test]

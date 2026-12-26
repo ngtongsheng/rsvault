@@ -11,12 +11,26 @@ use crate::block::BLOCK_SIZE;
 use crate::mount_folder;
 use crate::platform;
 use crate::registry::{Registry, VaultEntry};
-use crate::vault::{self, Fill, KdfParams};
+use crate::vault::{self, Fill, KdfParams, VaultKind};
 use crate::{Error, ErrorKind};
 
 /// The longest password of a new vault, in bytes. JSON escapes a byte to at most six, so even the worst one leaves
 /// room in the 64 KiB pipe message that turns a vault on. Older vaults may have longer ones, so `on` has no such limit.
 pub const MAX_NEW_PASSWORD: usize = 8 << 10;
+
+/// The smallest shared vault, in usable bytes. A Mac cannot push old blocks out of its cache on a much smaller disk,
+/// and then the vault does not turn on there.
+const MIN_SHARED_SIZE: u64 = 32 << 20;
+
+fn check_size(kind: VaultKind, size: u64) -> Result<(), Error> {
+    if kind == VaultKind::Shared && size < MIN_SHARED_SIZE {
+        return Err(Error::new(
+            ErrorKind::Other,
+            "a vault that opens on Windows and Mac has to be at least 32 MiB",
+        ));
+    }
+    Ok(())
+}
 
 /// Whether `password` can be that of a new vault.
 pub fn check_new_password(password: &str) -> Result<(), Error> {
@@ -69,6 +83,7 @@ pub fn check_create(new: NewVault) -> Result<CreatePlan, Error> {
         mount,
         drive,
     } = new;
+    check_size(VaultKind::NATIVE, size)?;
     let folder = default_folder()?;
     let file = file.unwrap_or_else(|| folder.join(format!("{name}.rsv")));
     let mount = mount.unwrap_or_else(|| folder.join(&name));
@@ -117,6 +132,7 @@ impl CreatePlan {
             &entry.file,
             password.as_bytes(),
             size / BLOCK_SIZE as u64,
+            VaultKind::NATIVE,
             KdfParams::default(),
             fill,
         )?;
@@ -144,6 +160,13 @@ fn register(registry_dir: &Path, entry: VaultEntry) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shared_vault_is_at_least_32_mib() {
+        check_size(VaultKind::Shared, 32 << 20).unwrap();
+        assert!(check_size(VaultKind::Shared, (32 << 20) - 512).is_err());
+        check_size(VaultKind::Ntfs, 8 << 20).unwrap();
+    }
 
     #[test]
     fn keeps_what_changed_in_the_registry_while_the_file_was_written() {

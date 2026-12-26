@@ -19,8 +19,8 @@ The usable size is the data region only; the backup region is never exposed as a
 | 0 | 8 | magic | ASCII `RSVAULT2` |
 | 8 | 2 | format version | u16, `2` |
 | 10 | 1 | factor | u8, extra unlock factor: `0` none (only value accepted); reserved for keyfile/FIDO2 |
-| 11 | 1 | guest_fs | u8, filesystem inside the vault: `1` NTFS, `2` APFS |
-| 12 | 1 | adapter | u8, mount adapter: `1` windows-iscsi, `2` macos-fuse |
+| 11 | 1 | guest_fs | u8, filesystem inside the vault: `1` NTFS, `2` APFS (reserved), `3` exFAT |
+| 12 | 1 | adapter | u8, mount adapter: `1` windows-iscsi, `2` macos-fuse (reserved), `3` any system |
 | 13 | 4 | Argon2id m_cost | u32, KiB |
 | 17 | 4 | Argon2id t_cost | u32, passes |
 | 21 | 4 | Argon2id p_cost | u32, lanes |
@@ -34,8 +34,17 @@ The usable size is the data region only; the backup region is never exposed as a
 Bytes 0..97 (every field before the wrapped key) are the AEAD associated data, so a change to any header field
 or to the wrapped key makes unlock fail.
 
-`create` writes factor `0`, guest_fs NTFS and adapter windows-iscsi. Other codes are reserved for a future macOS
-build (`decisions.md`, macOS entry) and for a factor that feeds key derivation (`decisions.md`, password-only entry).
+`create` writes factor `0` and one of two pairs of guest_fs and adapter. Other factor codes are reserved for one that
+feeds key derivation (`decisions.md`, password-only entry). Codes `2`/`2` were never written by a release and stay
+reserved.
+
+| guest_fs / adapter | Kind | Made by `create` on | Windows | macOS |
+|---|---|---|---|---|
+| `1` / `1` | NTFS vault | Windows | opens | "made for another OS" |
+| `3` / `3` | shared vault | macOS | opens | opens |
+
+A shared vault is at least 32 MiB of data; `create` refuses a smaller one. Releases up to v0.4.1 know no code `3` and
+answer "corrupt vault header: unknown guest filesystem 3". The file is not damaged and they do not change it.
 
 ## Header backup
 
@@ -76,8 +85,9 @@ has its own error, so the user is not told "wrong password" when the password is
    read); any other value gives "not a vvault file".
 2. Format version not `2`: "unsupported vault format version N, recreate the vault".
 3. Factor not `0`: unsupported factor error.
-4. guest_fs or adapter code unknown: corrupt header error.
-5. Adapter not this build's (windows-iscsi): "vault was made for another OS (adapter NAME); open it there".
+4. guest_fs or adapter code unknown, or a pair that does not exist: corrupt header error. NTFS or APFS with
+   macos-fuse instead gives the error of step 5.
+5. An NTFS vault on macOS: "vault was made for another OS (adapter windows-iscsi); open it there".
 6. Argon2id parameter bounds (below), then key derivation and the AEAD tag.
 7. Only after the tag verifies: data offset, nonzero data size, file length (header + data + backup).
 

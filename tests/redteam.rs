@@ -360,7 +360,7 @@ fn rt_03_data_area_detects_tampering() {
     use std::fs::{self, OpenOptions};
     use std::io::{Read, Seek, SeekFrom, Write};
 
-    use vvault::vault::{self, Fill, KdfParams};
+    use vvault::vault::{self, Fill, KdfParams, VaultKind};
 
     const PASSWORD: &[u8] = b"dummy password";
     const KDF: KdfParams = KdfParams {
@@ -372,7 +372,7 @@ fn rt_03_data_area_detects_tampering() {
 
     let path = std::env::temp_dir().join(format!("vvault-rt03-{}.rsv", std::process::id()));
     let _ = fs::remove_file(&path);
-    vault::create(&path, PASSWORD, 64, KDF, Fill::Sparse).unwrap();
+    vault::create(&path, PASSWORD, 64, VaultKind::NATIVE, KDF, Fill::Sparse).unwrap();
 
     let plaintext = [0x5au8; BLOCK_SIZE];
     {

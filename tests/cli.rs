@@ -10,11 +10,20 @@ use serde_json::Value;
 const BIN: &str = env!("CARGO_BIN_EXE_vvault");
 const PASSWORD: &str = "dummy-pass";
 const NAME: &str = "t1";
+/// Small, but what this system accepts: a new vault on a Mac is a shared one, at least 32 MiB.
+#[cfg(windows)]
+const SIZE_MIB: u64 = 8;
+#[cfg(not(windows))]
+const SIZE_MIB: u64 = 32;
+#[cfg(windows)]
+const SIZE: &str = "8M";
+#[cfg(not(windows))]
+const SIZE: &str = "32M";
 const CREATE_ARGS: &[&str] = &[
     "create",
     NAME,
     "--size",
-    "8M",
+    SIZE,
     "--quick",
     "--password-stdin",
     "--json",
@@ -127,7 +136,7 @@ fn create_status_and_delete_lifecycle() {
     assert_eq!(created["ok"], Value::Bool(true));
     assert_eq!(created["command"], "create");
     assert_eq!(created["name"], NAME);
-    assert_eq!(created["size_bytes"], 8u64 << 20);
+    assert_eq!(created["size_bytes"], SIZE_MIB << 20);
     assert_eq!(created["drive"], Value::Null);
     let file = env.vault_file(NAME);
     assert_eq!(created["file"], file.display().to_string());
@@ -268,7 +277,7 @@ fn non_tty_human_output_has_no_terminal_styles() {
         "create",
         NAME,
         "--size",
-        "8M",
+        SIZE,
         "--quick",
         "--password-stdin",
     ];
@@ -283,7 +292,7 @@ fn non_tty_human_output_has_no_terminal_styles() {
     assert_eq!(
         stdout,
         format!(
-            "created {NAME}: {} (8 MiB), mount folder {}\n",
+            "created {NAME}: {} ({SIZE_MIB} MiB), mount folder {}\n",
             file.display(),
             mount.display()
         )
@@ -320,8 +329,8 @@ fn non_tty_human_output_has_no_terminal_styles() {
 fn non_tty_human_errors_are_plain_and_exit_7() {
     let env = TempEnv::new("human-errors");
     for args in [
-        vec!["create", "--size", "8M", "--quick"],
-        vec!["create", NAME, "--size", "8M", "--quick"],
+        vec!["create", "--size", SIZE, "--quick"],
+        vec!["create", NAME, "--size", SIZE, "--quick"],
     ] {
         let output = env.run(&args);
         assert_eq!(output.status.code(), Some(7), "args: {args:?}");
