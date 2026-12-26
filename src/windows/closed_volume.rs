@@ -25,6 +25,7 @@ use crate::windows::storage::{Disk, Storage};
 /// Windows can lose the mark while the disk is offline; every restart sets it again.
 const TRIES: usize = 5;
 const VOLUME_WAIT: Duration = Duration::from_secs(30);
+const SETTLES_WITHIN: Duration = Duration::from_secs(5);
 const LOOK_AGAIN: Duration = Duration::from_millis(20);
 /// Names on the volume that need not exist: opening one tells whether Windows lets this service at the volume.
 const PROBE: &str = "vvault";
@@ -87,6 +88,22 @@ pub struct HiddenDisk<'a> {
     pub new_volumes: &'a NewVolumeList<Registry>,
 }
 
+/// A volume that has just come can still give errors that pass, such as "The parameter is incorrect". Repeats `step`
+/// for a moment and then fails with its last error, so the vault stays off.
+fn once_settled<T>(step_name: &str, step: impl Fn() -> io::Result<T>) -> io::Result<T> {
+    let deadline = Instant::now() + SETTLES_WITHIN;
+    loop {
+        match step() {
+            Err(_) if Instant::now() < deadline => thread::sleep(LOOK_AGAIN),
+            done => {
+                return done.map_err(|e| {
+                    io::Error::other(format!("cannot {step_name} the vault's volume: {e}"))
+                });
+            }
+        }
+    }
+}
+
 /// `\\?\Volume{...}`: the device itself, not the root folder on it.
 pub fn device_of(volume: &Path) -> PathBuf {
     PathBuf::from(volume.display().to_string().trim_end_matches('\\'))
@@ -124,7 +141,7 @@ impl HiddenDisk<'_> {
             owner,
         };
         close(&volume, owner)?;
-        check(self.volume, marker, owner)
+        once_settled("check", || check(self.volume, marker, owner))
     }
 }
 
@@ -222,12 +239,16 @@ impl Steps for Volume<'_> {
     }
 
     fn open_path(&self) -> io::Result<Answer> {
-        self.try_path()?
-            .ok_or_else(|| io::Error::other("the volume went away"))
+        once_settled("open a path on", || {
+            self.try_path()?
+                .ok_or_else(|| io::Error::other("the volume went away"))
+        })
     }
 
     fn list(&self) -> io::Result<String> {
-        device_list::read(&device_of(self.hidden.volume))
+        once_settled("read the access list of", || {
+            device_list::read(&device_of(self.hidden.volume))
+        })
     }
 }
 
@@ -310,6 +331,24 @@ mod tests {
             }
             .to_owned())
         }
+    }
+
+    #[test]
+    fn an_error_that_passes_does_not_keep_the_vault_off() {
+        let calls = Cell::new(0);
+        let settled = once_settled("read", || {
+            calls.set(calls.get() + 1);
+            match calls.get() {
+                3 => Ok("list"),
+                _ => Err(io::Error::from_raw_os_error(87)),
+            }
+        });
+        assert_eq!(settled.unwrap(), "list");
+        let error = once_settled("read", || io::Result::<()>::Err(io::Error::other("no")));
+        assert_eq!(
+            error.unwrap_err().to_string(),
+            "cannot read the vault's volume: no"
+        );
     }
 
     #[test]
