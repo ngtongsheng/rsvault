@@ -2,7 +2,6 @@
 //! `mount-guard.c`, a program of its own because it needs calls that this crate, without `unsafe`, cannot make.
 
 use std::io::{self, BufRead, BufReader, Write};
-use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -10,6 +9,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use super::commands::{run_within, text};
+use super::helper;
 use super::log::Log;
 
 /// Built by `build.rs` and installed next to the program.
@@ -48,29 +48,16 @@ fn send(requests: &Requests, line: &str) -> io::Result<()> {
     }
 }
 
-fn program() -> io::Result<PathBuf> {
-    let path = std::env::current_exe()?
-        .canonicalize()?
-        .with_file_name(PROGRAM);
-    if path.is_file() {
-        return Ok(path);
-    }
-    Err(io::Error::new(
-        io::ErrorKind::NotFound,
-        format!("{} is missing; install Vault again", path.display()),
-    ))
-}
-
 /// Unmounts and detaches what a process that is gone left of `image`.
 pub fn remove_left_over(image: &str) -> io::Result<()> {
-    let program = program()?;
+    let program = helper::find(PROGRAM)?;
     run_within(ANSWER, text(&program)?, &[image, "left-over"]).map(drop)
 }
 
 impl MountGuard {
     /// Returns once it is asked before every mount.
     pub fn start(image: &str, log: &Log, news: impl Fn(News) + Send + 'static) -> io::Result<Self> {
-        let mut process = Command::new(program()?)
+        let mut process = Command::new(helper::find(PROGRAM)?)
             .arg(image)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

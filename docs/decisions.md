@@ -364,3 +364,17 @@ Windows Server 2025 (build 26100.34034), not on a Windows 11 PC, which is still 
 
 Rejected: a first list with the owner alone. It also kept Windows from taking the disk offline, so the vault could neither
 open nor be detached.
+
+## 2026-12-26 · the Mac app runs only programs of its own
+`on` hands the password to `vvault` next to the running program, and that process runs `vvault-mount-guard` next to it.
+Both are found after links are resolved. Each is run only if it is a file and not a link, it and its folder belong to
+this account or root, and neither mode nor access list lets anybody else change them.
+
+Why: a link in `~/.local/bin` must work, and another account must not be able to have its program run in our place.
+
+Limits: this does not check what the file holds or its signature, and not the folders further up. An account that can
+replace the whole app, as an administrator can in Applications, replaces the program that would check. An app that one
+account copied there does not turn vaults on for another account.
+
+Rejected: comparing a hash or signature built into `vvault`. Whoever can change the helper can change `vvault` next to
+it.

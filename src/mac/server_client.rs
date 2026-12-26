@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 use super::commands::{DF, MOUNT, UMOUNT, run, run_within, text};
+use super::helper;
 use super::mount_listing::source_at;
 use super::private_folder;
 use super::run_folder::{Mark, RunFolder, Turn};
@@ -78,9 +79,7 @@ pub fn turn_on(
     entry: &VaultEntry,
     password: Zeroizing<String>,
 ) -> Result<Result<String, Error>, Error> {
-    let program = std::env::current_exe()?
-        .canonicalize()?
-        .with_file_name(PROGRAM);
+    let program = helper::find(PROGRAM)?;
     let mut server = Command::new(&program)
         .arg(SERVE)
         .stdin(Stdio::piped())

@@ -80,6 +80,13 @@ pub fn check(folder: &Path, uid: u32) -> Result<(), Error> {
     Ok(())
 }
 
+/// Whether the access list of `path` lets somebody write to it, replace it or take it away.
+pub fn lets_others_change(path: &Path) -> io::Result<bool> {
+    Ok(allowed(path)?.iter().any(|entry| {
+        entry.contains("append") || REPLACES.iter().any(|right| entry.contains(right))
+    }))
+}
+
 /// The entries of the access list of `path` that give rights.
 fn allowed(path: &Path) -> io::Result<Vec<String>> {
     let listing = run(LS, &["-lde", text(path)?])?;

@@ -6,6 +6,7 @@ mod disk_file;
 mod disk_fs;
 mod exfat_metadata;
 mod guarded_disk;
+mod helper;
 mod log;
 mod mount_guard;
 mod mount_listing;

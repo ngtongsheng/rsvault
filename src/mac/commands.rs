@@ -12,6 +12,7 @@ pub const DF: &str = "/bin/df";
 pub const DISKUTIL: &str = "/usr/sbin/diskutil";
 pub const FSCK_EXFAT: &str = "/sbin/fsck_exfat";
 pub const HDIUTIL: &str = "/usr/bin/hdiutil";
+pub const ID: &str = "/usr/bin/id";
 pub const LS: &str = "/bin/ls";
 pub const MOUNT: &str = "/sbin/mount";
 pub const NEWFS_EXFAT: &str = "/sbin/newfs_exfat";
