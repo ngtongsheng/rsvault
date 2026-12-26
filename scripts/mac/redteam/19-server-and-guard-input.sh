@@ -52,6 +52,8 @@ done
 echo "--- the guard, built to report memory errors"
 clang -arch arm64 -g -O1 -fstack-protector-all -fsanitize=undefined,bounds -fno-sanitize-recover=all -framework DiskArbitration -framework CoreFoundation -framework IOKit \
     "$ROOT/src/mac/mount-guard.c" -o "$HOME/guard" || not_run "the guard does not build"
+# The guard takes only an image in a run folder of this account.
+mkdir "$HOME/none"
 # No name of a disk that exists: what the guard is told is its own disk, it detaches in the end.
 guard() { MallocGuardEdges=1 MallocScribble=1 MallocErrorAbort=1 perl -e 'alarm 60; exec @ARGV' "$HOME/guard" "$HOME/none/nfs/disk.img" >"$HOME/out" 2>"$HOME/err"; }
 long=$(head -c 9000 /dev/zero | tr '\0' d)
