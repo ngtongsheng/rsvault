@@ -20,7 +20,7 @@ try {
     $left = Get-Setting
     [void](Receive-Background $owner 'crash')
     Wait-For 'the service ends' { (Get-CimInstance Win32_Service -Filter "Name='vvault'").ProcessId -ne $service }
-    Start-Service vvault
+    # By itself: its installer asks Windows for that.
     Wait-For 'the service runs' { [IO.Directory]::GetFiles('\\.\pipe\') -contains '\\.\pipe\vvault' }
     Wait-For 'the setting is back' { (Get-Setting) -eq $before } 20
     if ($left -eq $before) { return 'ERROR: the service was killed too late, so nothing is proven' }

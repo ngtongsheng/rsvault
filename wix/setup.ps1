@@ -1,6 +1,6 @@
 # Install-time tasks the MSI runs as SYSTEM (deferred custom actions):
 # install: create the vvault Users group if absent, add the installing user, restrict allowed-user to both and grant
-# both in the service command line, make the folder for the service's own files, and remove what rsvault left. Without -UserSid (a repair, or an install run as SYSTEM) only the group is granted.
+# both in the service command line, make the folder for the service's own files, have the service start again after a crash, and remove what rsvault left. Without -UserSid (a repair, or an install run as SYSTEM) only the group is granted.
 # uninstall: make sure the service and its folder are gone and remove the vvault Users group.
 # The CA's PowerShell is 32-bit (SystemFolder is SysWOW64 in the x64 package), so use .NET SID classes and
 # net.exe instead of the 64-bit-only LocalAccounts cmdlets.
@@ -106,6 +106,7 @@ function Install-Vvault {
     Set-MarkerAccess -Path $marker -GroupSid $groupSid
     Set-PrivateFolder
     Set-ServiceCommandLine -GroupSid $groupSid
+    Set-ServiceRestart
     Remove-RsvaultLeftovers
 }
 
@@ -194,6 +195,15 @@ function Set-ServiceCommandLine {
     $result = Invoke-CimMethod -InputObject $service -MethodName Change -Arguments @{ PathName = $commandLine }
     if ($result.ReturnValue -ne 0) {
         throw "cannot set the $ServiceName command line: Win32_Service.Change returned $($result.ReturnValue)"
+    }
+}
+
+# After a crash it starts again and puts back the settings of Windows that it had changed.
+function Set-ServiceRestart {
+    $sc = Join-Path $env:SystemRoot 'System32\sc.exe'
+    $output = & $sc failure $ServiceName reset= 86400 actions= restart/10000
+    if ($LASTEXITCODE -ne 0) {
+        throw "sc failure ${ServiceName}: $($output -join ' ')"
     }
 }
 

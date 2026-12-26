@@ -1,103 +1,65 @@
-//! Temporarily disables Windows auto-mounting new volumes around iSCSI attach, so a raw vault disk never gets a
-//! drive letter and the shell's "format the disk" prompt before vvault formats it itself.
+//! Keeps Windows from mounting new volumes by itself while a vault is attached, so a raw vault disk never gets a drive
+//! letter and the shell's "format the disk" prompt before vvault formats it itself. The setting is for the whole PC.
 
 use std::io;
 
-use crate::windows::hidden_process;
+use crate::windows::saved_settings::{SavedSettings, Settings};
 
 const KEY: &str = r"HKLM\SYSTEM\CurrentControlSet\Services\mountmgr";
 const VALUE: &str = "NoAutoMount";
 
-pub struct AutomountGuard {
-    previous: Option<u32>,
-}
-
-impl AutomountGuard {
-    pub fn disable() -> io::Result<Self> {
-        let previous = read_value()?;
-        if previous != Some(1) {
-            write_value(1)?;
-        }
-        Ok(Self { previous })
-    }
-}
-
-impl Drop for AutomountGuard {
-    fn drop(&mut self) {
-        match self.previous {
-            Some(value) => {
-                let _ = write_value(value);
-            }
-            None => {
-                let _ = reg(&["delete", KEY, "/v", VALUE, "/f"]);
-            }
-        }
-    }
-}
-
-fn reg(args: &[&str]) -> io::Result<std::process::Output> {
-    hidden_process::command(hidden_process::REG)?
-        .args(args)
-        .output()
-}
-
-fn parse_value(text: &str) -> Option<u32> {
-    for line in text.lines() {
-        if line.contains(VALUE) {
-            for token in line.split_whitespace() {
-                if let Some(digits) = token
-                    .strip_prefix("0x")
-                    .or_else(|| token.strip_prefix("0X"))
-                    && let Ok(value) = u32::from_str_radix(digits, 16)
-                {
-                    return Some(value);
-                }
-            }
-        }
-    }
-    None
-}
-
-fn read_value() -> io::Result<Option<u32>> {
-    let output = reg(&["query", KEY, "/v", VALUE])?;
-    if !output.status.success() {
-        return Ok(None);
-    }
-    Ok(parse_value(&String::from_utf8_lossy(&output.stdout)))
-}
-
-fn write_value(value: u32) -> io::Result<()> {
-    let value = value.to_string();
-    let output = reg(&[
-        "add",
-        KEY,
-        "/v",
-        VALUE,
-        "/t",
-        "REG_DWORD",
-        "/d",
-        &value,
-        "/f",
-    ])?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!(
-            "cannot set mountmgr {VALUE} to {value}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )))
-    }
+/// Runs `attach` without automount. Returns what it returned, and whether the setting is back as it was.
+pub fn without_automount<S: Settings, T>(
+    settings: &SavedSettings<S>,
+    attach: impl FnOnce() -> io::Result<T>,
+) -> (io::Result<T>, io::Result<()>) {
+    let done = settings
+        .remember(&[(KEY, VALUE)])
+        .and_then(|()| settings.set(KEY, VALUE, "REG_DWORD", "1"))
+        .and_then(|()| attach());
+    (done, settings.put_back())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::windows::saved_settings::tests::{Memory, saved};
 
     #[test]
-    fn parses_the_value_from_reg_query_output() {
-        let text = "\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\mountmgr\r\n    NoAutoMount    REG_DWORD    0x0\r\n";
-        assert_eq!(parse_value(text), Some(0));
-        assert_eq!(parse_value("NoAutoMount    REG_DWORD    0x1"), Some(1));
-        assert_eq!(parse_value("other    REG_DWORD    0x1"), None);
+    fn is_off_during_the_attach_and_back_after_it() {
+        for before in [None, Some("0x0"), Some("0x1")] {
+            let settings = Memory::default();
+            if let Some(data) = before {
+                settings.insert(KEY, VALUE, "REG_DWORD", data);
+            }
+            let saved = saved(&settings, "automount");
+            for fails in [false, true] {
+                let (done, back) = without_automount(&saved, || {
+                    assert_eq!(settings.data(KEY, VALUE).unwrap(), "1");
+                    match fails {
+                        true => Err(io::Error::other("no disk")),
+                        false => Ok(()),
+                    }
+                });
+                assert_eq!(done.is_err(), fails);
+                back.unwrap();
+                assert_eq!(settings.data(KEY, VALUE).as_deref(), before);
+            }
+        }
+    }
+
+    #[test]
+    fn rm_11_is_back_after_a_crash() {
+        let settings = Memory::default();
+        let saved = saved(&settings, "automount-crash");
+        let crash = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            without_automount(&saved, || -> io::Result<()> { panic!("the service ends") })
+        }));
+        assert!(crash.is_err());
+        assert_eq!(settings.data(KEY, VALUE).unwrap(), "1");
+        // The next run must not take that for what was there before.
+        let (done, back) = without_automount(&saved, || Ok(()));
+        done.and(back).unwrap();
+        assert_eq!(settings.data(KEY, VALUE), None);
     }
 }

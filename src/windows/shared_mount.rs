@@ -4,13 +4,13 @@ use std::io;
 use std::path::PathBuf;
 
 use crate::shared_disk;
-use crate::windows::automount::AutomountGuard;
 use crate::windows::closed_volume::{self, HiddenDisk};
 use crate::windows::mount::{
     AccessPath, MountPoint, connect_disk, ifs_partition, refuse_drive_in_use, stray_drive_letters,
     volume_of_disk, wait_for_disk,
 };
-use crate::windows::new_volume_list::{NewVolumeList, Registry};
+use crate::windows::new_volume_list::NewVolumeList;
+use crate::windows::saved_settings::Registry;
 use crate::windows::server::{SharedVolume, VaultServer};
 use crate::windows::storage::{Disk, Storage};
 
@@ -52,7 +52,6 @@ pub fn attach(
     let access = mount_point.access_path();
     let want = access.display();
     let storage = Storage::connect()?;
-    let _automount = AutomountGuard::disable()?;
     let disk = connect_disk(&storage, server)?;
     let volume = close_and_show(&storage, &served, &disk, owner, new_volumes)?;
     if served.never_formatted()? {
@@ -88,7 +87,6 @@ pub fn close_again(
     new_volumes: &NewVolumeList<Registry>,
 ) -> io::Result<()> {
     let storage = Storage::connect()?;
-    let _automount = AutomountGuard::disable()?;
     let disk = wait_for_disk(&storage, served.iqn())?;
     let marker = served
         .marker()?

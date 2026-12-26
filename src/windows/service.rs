@@ -29,8 +29,9 @@ use crate::windows::client_account;
 use crate::windows::ipc::{self, Client, Request, Response};
 use crate::windows::mount::{self, MountPoint};
 use crate::windows::mounted_vaults::{self, MountedVaults, VaultKey};
-use crate::windows::new_volume_list::{NewVolumeList, Registry};
+use crate::windows::new_volume_list::NewVolumeList;
 use crate::windows::portal_list::PortalList;
+use crate::windows::saved_settings::{Registry, SavedSettings};
 use crate::windows::server::{SharedVolume, VaultServer};
 use crate::windows::service_log::ServiceLog;
 use crate::windows::storage;
@@ -83,7 +84,11 @@ pub fn run(group_sid: &str, user_sid: Option<&str>) -> io::Result<()> {
         mounted: MountedVaults::new(),
         attachments: Mutex::new(Attachments::new(
             PortalList::new(private.join("portals")),
-            NewVolumeList::new(Registry, private.join("new-volume-list")),
+            SavedSettings::new(Registry, private.join("automount")),
+            NewVolumeList::new(SavedSettings::new(
+                Registry,
+                private.join("new-volume-list"),
+            )),
             log,
         )),
     });
@@ -102,7 +107,7 @@ pub fn run(group_sid: &str, user_sid: Option<&str>) -> io::Result<()> {
                 if let Some(listener) = listener.take() {
                     host.log("started");
                     if let Err(e) = host.attachments().put_back_settings() {
-                        host.log(&format!("the setting for new volumes is not back: {e}"));
+                        host.log(&format!("a setting of Windows is not back: {e}"));
                     }
                     let host = Arc::clone(&host);
                     thread::spawn(move || host.accept(&listener));
@@ -227,6 +232,12 @@ impl Host {
     }
 
     fn handle(self: &Arc<Self>, client: &Client, account: &str, request: Request) -> Response {
+        // Both can wait for Windows for long, and then this line without its answer tells which.
+        match &request {
+            Request::On { name, .. } => self.log(&format!("on {name}: asked")),
+            Request::Off { name } => self.log(&format!("off {name}: asked")),
+            Request::Status => {}
+        }
         let (what, outcome): (String, Result<Response, Error>) = match &request {
             Request::On {
                 name,

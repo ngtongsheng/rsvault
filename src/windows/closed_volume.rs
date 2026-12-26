@@ -18,7 +18,8 @@ use crate::block::BLOCK_SIZE;
 use crate::windows::device_list::{self, Access, DELETE};
 use crate::windows::hidden_process;
 use crate::windows::hidden_volume::Marker;
-use crate::windows::new_volume_list::{NewVolumeList, Registry};
+use crate::windows::new_volume_list::NewVolumeList;
+use crate::windows::saved_settings::Registry;
 use crate::windows::storage::{Disk, Storage};
 
 /// Windows can lose the mark while the disk is offline; every restart sets it again.
@@ -130,12 +131,13 @@ impl HiddenDisk<'_> {
 /// The registry key of the volume that shows `marker`. No safe call names it; Windows keeps the keys of volumes that are
 /// gone too, and those do not open.
 fn volume_key(marker: &Marker) -> io::Result<String> {
-    let out = hidden_process::command(hidden_process::REG)?
-        .args(["query", VOLUME_KEYS])
-        .output()?;
-    let text = String::from_utf8_lossy(&out.stdout);
     let deadline = Instant::now() + VOLUME_WAIT;
     loop {
+        // Each time, as the key of a volume that Windows has not seen before comes with it.
+        let out = hidden_process::command(hidden_process::REG)?
+            .args(["query", VOLUME_KEYS])
+            .output()?;
+        let text = String::from_utf8_lossy(&out.stdout);
         let found = text
             .lines()
             .filter_map(|line| line.trim().rsplit_once('\\'))

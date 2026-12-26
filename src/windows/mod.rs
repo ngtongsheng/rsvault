@@ -16,6 +16,7 @@ mod mounted_vaults;
 mod new_volume_list;
 pub mod platform;
 mod portal_list;
+mod saved_settings;
 mod server;
 mod service;
 mod service_log;

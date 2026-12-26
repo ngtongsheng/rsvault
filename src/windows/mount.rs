@@ -13,7 +13,8 @@ use crate::mount_folder::{ensure_empty, folder_error};
 use crate::registry::VaultEntry;
 use crate::vault::VaultKind;
 use crate::windows::fresh_volume;
-use crate::windows::new_volume_list::{NewVolumeList, Registry};
+use crate::windows::new_volume_list::NewVolumeList;
+use crate::windows::saved_settings::Registry;
 use crate::windows::server::{IQN_PREFIX, VaultServer};
 use crate::windows::shared_mount;
 use crate::windows::storage::{Disk, PARTITION_STYLE_RAW, Partition, Storage};
@@ -405,7 +406,6 @@ fn attach_ntfs(
     let access = mount_point.access_path();
     let want = access.display();
     let storage = Storage::connect()?;
-    let _automount = crate::windows::automount::AutomountGuard::disable()?;
     let mut disk = connect_disk(&storage, server)?;
     if needs_format(server.is_new(), disk.partition_style)? {
         disk = format_new_vault(&storage, server, &disk, label, &want, owner)?;
@@ -603,12 +603,13 @@ mod tests {
     /// Each path refuses the other kind before it asks Windows for anything, and only the NTFS path formats NTFS.
     #[test]
     fn a_vault_never_takes_the_path_of_the_other_kind() {
+        use crate::windows::saved_settings::SavedSettings;
         use crate::windows::server::tests::{new_vault_of, unlock};
         let new_volumes = || {
-            NewVolumeList::new(
+            NewVolumeList::new(SavedSettings::new(
                 Registry,
                 std::env::temp_dir().join(format!("vvault-test-{}-kinds", std::process::id())),
-            )
+            ))
         };
         let drive = MountPoint::Drive('Q');
         let owner = "S-1-5-21-1-2-3-1001";
