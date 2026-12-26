@@ -327,7 +327,8 @@ vault of the other kind:
    service finds its own volume, and there are no files to open yet.
 2. The service marks the volume as portable and restarts its disk, twice. A portable volume gets its access list from a
    setting of the whole PC while it starts (`new_volume_list.rs`). The service sets mark and list only for this moment
-   and keeps the old values in a file, so they are also put back after a crash. A mark that stays would open the raw
+   and keeps the old values in a file (`saved_settings.rs`), so they are also put back after a crash: Windows starts the
+   service again, and that puts back each value on its own. A mark that stays would open the raw
    volume of the next NTFS vault, as Windows uses a volume's registry key again.
 3. The first start has a list that keeps the service itself from deleting. It asks for that on a path and must be
    refused, as some Windows versions show the right list and do not check it for paths. The second start has the real list:
@@ -363,8 +364,14 @@ then saved. Only a vault that was never written to is formatted. Anything else t
 error and stays as it is.
 
 `off` unmounts the volume, and the process closes the vault when it sees that. It also does so when somebody takes the
-volume away by force. Each opening has a folder in `~/Library/Application Support/vvault/on.noindex`, locked while its
+volume away by force, and leaves a note then, which the next `off` or `on` says. If the vault file was replaced while the
+vault was on, the process saves the open one in `~/vvault` under a new name, and `off` fails with that name. Each opening has
+a folder in `~/Library/Application Support/vvault/on.noindex`, locked while its
 process lives. By that lock `status` knows what is on, and `off` and the next `on` know what a crash left behind.
+
+What is mounted where comes from the mount table, which the guard program prints as fields (`mount_listing.rs`). The text
+of `mount` can be forged by the name of a folder. The programs next to `vvault` are run only if no other account but an
+administrator can change them or a folder above them (`helper.rs`).
 
 `scripts/mac/privacy.sh` attacks an open vault from a second account and, for comparison, an ordinary disk image.
 

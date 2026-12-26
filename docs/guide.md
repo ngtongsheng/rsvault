@@ -215,6 +215,10 @@ The vault protects the files inside it, not the traces that opening them leaves 
 | `drive ... is already in use` | Unplug or disconnect whatever has the vault's letter. |
 | `... is a junction or symbolic link` or `... is not a full path on a local drive` | A folder vault must appear in an ordinary folder on a disk in this PC. |
 | `... is already on` | Nothing to do. |
+| `vault file ... is in use ...` | The same file is on under another name, or another program or account has it open and locked. Close that first. |
+| `... could be replaced by another account ...` | On a Mac: the app is in a folder that others can change. Move it to Applications. |
+| `... was replaced or taken away while ... was on ...` | On a Mac: something put another file in the place of the vault file, for example a sync program. Your last changes are in the file that the message names. Add it with `vvault add`, compare both, then delete one. |
+| `something else than Vault took its volume away ...` | On a Mac: a forced unmount, a logout or another account closed the vault. What was saved is there; look at files that were open. |
 | `... vaults are on; turn one off first` | Turn one off. |
 | `the vault file is missing` or `FILE MISSING` | Put the file back (plug its disk in), or delete the vault from the list. |
 | `... the primary vault header is damaged ...` | The vault is on: copy your files out and make a new vault. |

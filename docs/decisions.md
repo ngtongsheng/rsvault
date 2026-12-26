@@ -368,12 +368,13 @@ open nor be detached.
 ## 2026-12-26 · the Mac app runs only programs of its own
 `on` hands the password to `vvault` next to the running program, and that process runs `vvault-mount-guard` next to it.
 Both are found after links are resolved. Each is run only if it is a file and not a link, it and its folder belong to
-this account or root, and neither mode nor access list lets anybody else change them.
+this account or root, and neither mode nor access list lets anybody else change them. The same holds for every folder
+above, except that administrators may write there, as in Applications (added after RM-06 in `docs/redteam-mac.md`).
 
 Why: a link in `~/.local/bin` must work, and another account must not be able to have its program run in our place.
 
-Limits: this does not check what the file holds or its signature, and not the folders further up. An account that can
-replace the whole app, as an administrator can in Applications, replaces the program that would check. An app that one
+Limits: this does not check what the file holds or its signature. An account that can replace the whole app, as an
+administrator can in Applications, replaces the program that would check. An app that one
 account copied there does not turn vaults on for another account.
 
 Rejected: comparing a hash or signature built into `vvault`. Whoever can change the helper can change `vvault` next to
@@ -398,3 +399,25 @@ NTFS path refuses a disk without a partition table unless the vault is new.
 
 Rejected: a mark in the header, as that needs a new format version. Looking only at the start of the data area, as damage
 can take all of it.
+
+## 2026-12-26 · a replaced vault file is saved under a new name
+On a Mac, whoever can write the folder of a vault file can replace the file while the vault is on. Vault goes on writing to
+the open file, which then has no name. When the vault closes, Vault compares the path with the open file. If they differ,
+it saves the open one in `~/vvault` as `<name>-saved-<time>.rsv`, readable by the owner only, and `off` fails with that
+name. The copy is encrypted like the original.
+
+Why: before this, `off` said that all was well and the changes were gone. A sync program can do the same by accident.
+
+Limits: a Mac that crashes, or a killed process, loses the open file. The copy needs room for the whole vault, and if
+there is none the message says that the changes are lost. A renamed vault file is copied too, as Vault cannot tell where
+it went.
+
+Rejected: putting the file back in its place, as the other one may be wanted and its folder is open to others. A warning at
+`create` and `add` for a folder that others can write: every USB stick is one on a Mac, and nothing is lost any more.
+
+## 2026-12-26 · the mount table comes from the guard program
+Vault asked `mount` and read its text. Another account can mount a disk at a folder whose name holds a forged line
+(RM-07). `getmntinfo` gives fields, but needs `unsafe` in Rust, which this repo forbids. The guard program is C and is
+there already, so `vvault-mount-guard mounts` prints the fields with a NUL after each.
+
+Rejected: a crate for one call. `statfs` alone, as it waits for a mount that does not answer.

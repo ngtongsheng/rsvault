@@ -16,8 +16,8 @@ binaries. Dual licensed MIT OR Apache-2.0. Repository: https://github.com/ngtong
 | `src/iscsi/` | the loopback iSCSI target, including one-way CHAP (`chap.rs`); used on Windows, plain TCP, so its tests run on both |
 | `src/windows/platform.rs`, `src/mac/platform.rs` | the same functions for each system: home and app folder, on, off, what is on, the file manager. `ops` calls only these, as `crate::platform` |
 | `src/windows/`: `service.rs`, `ipc.rs`, `server.rs` | the LocalSystem service, the named-pipe protocol, one target per vault that is on |
-| `src/windows/`: `mount.rs`, `storage.rs`, `volume_acl.rs`, `automount.rs` | attach and detach through the Windows initiator (WMI), the volume access list |
-| `src/mac/`: `server_client.rs`, `server.rs`, `opening.rs`, `run_folder.rs` | on and off, the process that serves one vault, the order of opening, what a running vault leaves on disk |
+| `src/windows/`: `mount.rs`, `storage.rs`, `volume_acl.rs`, `automount.rs`, `saved_settings.rs` | attach and detach through the Windows initiator (WMI), the volume access list, settings that are put back |
+| `src/mac/`: `server_client.rs`, `server.rs`, `opening.rs`, `run_folder.rs`, `served_file.rs`, `closing_note.rs` | on and off, the process that serves one vault, the order of opening, what a running vault leaves on disk, what the owner is told later |
 | `src/mac/`: `guarded_disk.rs`, `mount_guard.rs`, `mount-guard.c`, `private_folder.rs` | what keeps other accounts out of an open vault; run `scripts/mac/privacy.sh` after a change to these |
 | `src/registry.rs` | the per-user list of vaults, `%APPDATA%\vvault\vaults.toml` or `~/Library/Application Support/vvault/vaults.toml` |
 | `tests/` | `vault.rs`, `loopback.rs`, `cli.rs`, `redteam.rs` (red-team proofs of concept), `mac_mount.rs` (real mounts on a Mac: `cargo test --test mac_mount -- --ignored`) |
