@@ -1,0 +1,30 @@
+# Temporary: tests shared vaults on a hosted Windows machine while they are built. Deleted before the release.
+name: windows-shared
+
+on:
+  push:
+    branches: ['10-rsvault/L20']
+
+concurrency:
+  group: "windows-shared-${{ github.ref }}"
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  shared:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2.9.3
+      - name: Install WiX and cargo-wix
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-wix.ps1
+      - name: Build MSI
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-msi.ps1
+      - name: Probe iSCSI
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/redteam/probe.ps1
