@@ -294,3 +294,32 @@ Rejected:
 - Hiding the first folder's names until the owner has the volume: macOS keeps what it read, and the owner saw an empty
   folder.
 - macOS 26 and older: another mount method with its own attacks to repeat.
+
+## 2026-12-26 · shared vaults on the Mac: the two open attacks
+Tested with the product's own code on macOS 27.2.1, Apple M1, with `scripts/mac/privacy.sh`. No content was read or
+changed by the other account. How a Mac vault opens is in `docs/architecture.md`.
+
+- **Writing while a vault opens.** A write before the volume is its owner's is refused at once, and that opening fails. The
+  spike held it for up to 5 s instead. The guard let the writing attacker have no mount in 20 races, which proves little.
+  So the guard was also frozen until macOS went on without it: the attacker had the volume 6 times in 4 openings and wrote
+  there, 158 writes were refused, no opening went on, and all files were the same afterwards. On an ordinary image the
+  same program changed or removed every file.
+- **Erase around a forced unmount.** Late writes are not taken any more. The guard reports a volume as gone after 50 ms,
+  and any write that a mounted volume never makes ends all writing. The last 1 MiB of the disk is in no partition. 16
+  erases 20 ms apart, on a full volume: 0 of 12 rounds damaged, against 12 of 12 on an ordinary image. Files that the owner
+  had finished writing were all there.
+- **Rename.** The files are compared by themselves now: unchanged. The new name stays.
+
+Why not only a shorter time for late writes: with 100 ms, erase writes came within it. The boot regions refused most, but
+one 512-byte write to the last sector of the disk was taken, where a full volume has a file.
+
+**Limits, for the docs**
+- Someone at the screen can keep a vault from opening for as long as they go on, and close one by force. What is being
+  written at that moment is lost.
+- Names in the first folder can show while a vault opens under attack: in 1 of 100 races, and when the guard is stopped.
+- After 30 kills the attacker had no mount, so that a mount would show only zeros then is still inferred.
+- Other disk images open normally while vaults are on. One that is opened in the second in which a vault opens can fail.
+- Sleep, a real second login and power loss are not tested. A logout was only imitated, by killing the server with its
+  guard.
+
+Rejected: holding early writes until the owner has the volume, as the attacker's could end up in it.
