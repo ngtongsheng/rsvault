@@ -8,7 +8,7 @@ use crate::dialog::{self, Choice};
 use crate::main_screen::{self, Click};
 use crate::state::{Overlay, ViewState};
 use crate::worker::{Command, Worker};
-use crate::{about_screen, create_dialog, drive_letters, prompt_dialog, title_bar};
+use crate::{about_screen, create_dialog, drive_letters, prompt_dialog, shortcuts, title_bar};
 
 pub struct VaultApp {
     state: ViewState,
@@ -93,7 +93,19 @@ impl VaultApp {
         }
     }
 
-    /// The Windows folder picker, on top of this window until the user is done with it.
+    /// Picks a vault file and adds it to the list: how a vault from another computer gets there.
+    fn add_file(&mut self, frame: &eframe::Frame) {
+        let picker = rfd::FileDialog::new()
+            .set_parent(frame)
+            .add_filter("Vault file", &["rsv"]);
+        if let Some(file) = picker.pick_file() {
+            let added = ops::add(&file, None).map(|added| added.name);
+            self.state.added(added);
+            self.worker.send(Command::Refresh);
+        }
+    }
+
+    /// The system's folder picker, on top of this window until the user is done with it.
     fn pick_folder(&mut self, frame: &eframe::Frame) {
         let Some(Overlay::Create(form)) = self.state.overlay_mut() else {
             return;
@@ -117,11 +129,16 @@ impl eframe::App for VaultApp {
             self.state.apply(event);
         }
         self.refresh_on_focus(ui.ctx());
+        if let Some(command) = shortcuts::window_command(ui.ctx()) {
+            ui.ctx().send_viewport_cmd(command);
+        }
         self.keep_open_while_creating(ui.ctx());
 
         ui.painter().rect_filled(ui.max_rect(), 0.0, theme::WHITE);
-        if title_bar::show(ui) {
-            self.state.open_about();
+        match title_bar::show(ui) {
+            Some(title_bar::Asked::About) => self.state.open_about(),
+            Some(title_bar::Asked::AddFile) => self.add_file(frame),
+            None => {}
         }
         if matches!(self.state.overlay(), Some(Overlay::About)) {
             if about_screen::show(ui) {

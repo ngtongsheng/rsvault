@@ -8,7 +8,8 @@ use std::process::ExitCode;
 
 use serde::Serialize;
 use vvault::Error;
-use vvault::ops::{CreateResult, DeleteResult, OffResult, OnResult};
+use vvault::ops::{AddResult, CreateResult, DeleteResult, OffResult, OnResult};
+use vvault::vault::VaultKind;
 
 #[derive(Serialize)]
 struct Success<'a, T: Serialize> {
@@ -57,6 +58,7 @@ pub struct VaultSummary {
     pub file: String,
     pub file_missing: bool,
     pub mount: String,
+    pub kind: Option<VaultKind>,
 }
 
 #[derive(Serialize)]
@@ -68,6 +70,7 @@ pub struct StatusResult {
 
 pub enum Outcome {
     Create(CreateResult),
+    Add(AddResult),
     On(OnResult),
     Off(OffResult),
     Delete(DeleteResult),
@@ -78,6 +81,7 @@ impl Outcome {
     pub fn command(&self) -> &'static str {
         match self {
             Self::Create(_) => "create",
+            Self::Add(_) => "add",
             Self::On(_) => "on",
             Self::Off(_) => "off",
             Self::Delete(_) => "delete",
@@ -88,6 +92,7 @@ impl Outcome {
     pub fn json(&self) -> String {
         match self {
             Self::Create(result) => success_json(self.command(), result),
+            Self::Add(result) => success_json(self.command(), result),
             Self::On(result) => success_json(self.command(), result),
             Self::Off(result) => success_json(self.command(), result),
             Self::Delete(result) => success_json(self.command(), result),
@@ -99,6 +104,13 @@ impl Outcome {
         match self {
             Self::Create(result) => format!(
                 "created {}: {} ({} MiB), mount folder {}\n",
+                result.name,
+                result.file,
+                result.size_bytes >> 20,
+                result.mount
+            ),
+            Self::Add(result) => format!(
+                "added {}: {} ({} MiB), mount folder {}\n",
                 result.name,
                 result.file,
                 result.size_bytes >> 20,

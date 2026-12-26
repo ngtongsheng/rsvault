@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
 use serde_json::Value;
+use vvault::vault::{self, Fill, KdfParams, VaultKind};
 
 const BIN: &str = env!("CARGO_BIN_EXE_vvault");
 const PASSWORD: &str = "dummy-pass";
@@ -307,7 +308,7 @@ fn non_tty_human_output_has_no_terminal_styles() {
     let header = stdout.lines().next().expect("status header line");
     assert_eq!(
         header.split_whitespace().collect::<Vec<_>>(),
-        ["NAME", "STATE", "FREE", "FILE", "MOUNT"]
+        ["NAME", "STATE", "FREE", "FILE", "MOUNT", "KIND"]
     );
     assert!(
         header.contains("  "),
@@ -401,4 +402,192 @@ fn a_mount_folder_that_others_can_reach_is_refused() {
     assert!(message.contains("chmod 700"), "{message}");
     let status = json_stdout(&env.run(&["status", "--json"]));
     assert_eq!(status["vaults"][0]["state"], "off");
+}
+
+/// The kind of a vault that nobody asked anything about.
+const NATIVE: &str = if cfg!(windows) { "ntfs" } else { "shared" };
+
+/// A vault file made elsewhere, outside the folder that new vaults go to. Cheap to unlock and never turned on.
+fn made_elsewhere(env: &TempEnv, file_name: &str, kind: VaultKind) -> PathBuf {
+    let path = env.dir.join(file_name);
+    let kdf = KdfParams {
+        m_cost_kib: 64,
+        t_cost: 1,
+        p_cost: 1,
+    };
+    vault::create(&path, b"dummy-pass", 64, kind, kdf, Fill::Sparse).expect("create a vault");
+    path
+}
+
+#[test]
+fn a_shared_vault_is_made_on_request_and_status_names_the_kind() {
+    let env = TempEnv::new("shared");
+    let args = [
+        "create",
+        NAME,
+        "--size",
+        "32M",
+        "--shared",
+        "--quick",
+        "--password-stdin",
+        "--json",
+    ];
+    drop(json_stdout(
+        &env.run_with_stdin(&args, &format!("{PASSWORD}\n")),
+    ));
+    let status = json_stdout(&env.run(&["status", "--json"]));
+    assert_eq!(status["vaults"][0]["kind"], "shared");
+
+    fs::write(env.vault_file(NAME), "no longer a vault").expect("overwrite");
+    let status = json_stdout(&env.run(&["status", "--json"]));
+    assert_eq!(status["vaults"][0]["kind"], Value::Null);
+}
+
+#[test]
+fn a_vault_without_the_option_has_the_kind_of_the_system() {
+    let env = TempEnv::new("native-kind");
+    drop(json_stdout(&env.create()));
+    let status = json_stdout(&env.run(&["status", "--json"]));
+    assert_eq!(status["vaults"][0]["kind"], NATIVE);
+}
+
+#[test]
+fn a_shared_vault_under_32_mib_is_refused() {
+    let env = TempEnv::new("shared-small");
+    let args = [
+        "create",
+        NAME,
+        "--size",
+        "31M",
+        "--shared",
+        "--password-stdin",
+        "--json",
+    ];
+    let output = env.run_with_stdin(&args, &format!("{PASSWORD}\n"));
+    let message = assert_error_json(&output, 1, "other");
+    assert!(message.contains("32 MiB"), "{message}");
+    assert!(!env.vault_file(NAME).exists());
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_drive_letter_is_refused_where_there_are_none() {
+    let env = TempEnv::new("drive");
+    let args = [CREATE_ARGS, &["--drive", "R"]].concat();
+    let output = env.run_with_stdin(&args, &format!("{PASSWORD}\n"));
+    let message = assert_error_json(&output, 1, "other");
+    assert!(message.contains("--drive"), "{message}");
+    assert!(!env.vault_file(NAME).exists());
+}
+
+#[test]
+fn add_lists_a_shared_vault_without_its_password() {
+    let env = TempEnv::new("add-shared");
+    let file = made_elsewhere(&env, "Photos.rsv", VaultKind::Shared);
+    let path = file.display().to_string();
+
+    let added = json_stdout(&env.run(&["add", &path, "--json"]));
+    assert_eq!(added["command"], "add");
+    assert_eq!(added["name"], "photos");
+    assert_eq!(added["file"], path);
+    assert_eq!(added["kind"], "shared");
+    assert_eq!(added["size_bytes"], 64 * 512);
+    let mount = env.dir.join("vvault").join("photos");
+    assert_eq!(added["mount"], mount.display().to_string());
+    let status = json_stdout(&env.run(&["status", "--json"]));
+    assert_eq!(status["vaults"][0]["name"], "photos");
+    assert_eq!(status["vaults"][0]["kind"], "shared");
+
+    let again = env.run(&["add", &path, "--name", "other", "--json"]);
+    assert_error_json(&again, 6, "conflict");
+
+    // It is a vault of this list like any other.
+    let args = ["delete", "photos", "--yes", "--password-stdin", "--json"];
+    drop(json_stdout(
+        &env.run_with_stdin(&args, &format!("{PASSWORD}\n")),
+    ));
+    assert!(!file.exists());
+}
+
+#[test]
+fn add_takes_a_name_when_the_file_name_cannot_be_one() {
+    let env = TempEnv::new("add-name");
+    let path = made_elsewhere(&env, "My Photos.rsv", VaultKind::Shared)
+        .display()
+        .to_string();
+    let message = assert_error_json(&env.run(&["add", &path, "--json"]), 1, "other");
+    assert!(message.contains("--name"), "{message}");
+    let added = json_stdout(&env.run(&["add", &path, "--name", "mine", "--json"]));
+    assert_eq!(added["name"], "mine");
+}
+
+#[cfg(windows)]
+#[test]
+fn add_lists_an_ntfs_vault_on_windows() {
+    let env = TempEnv::new("add-ntfs");
+    let path = made_elsewhere(&env, "old.rsv", VaultKind::Ntfs);
+    let added = json_stdout(&env.run(&["add", &path.display().to_string(), "--json"]));
+    assert_eq!(added["kind"], "ntfs");
+}
+
+#[cfg(not(windows))]
+#[test]
+fn add_refuses_an_ntfs_vault_where_it_cannot_open() {
+    let env = TempEnv::new("add-ntfs");
+    let path = made_elsewhere(&env, "old.rsv", VaultKind::Ntfs);
+    let output = env.run(&["add", &path.display().to_string(), "--json"]);
+    let message = assert_error_json(&output, 1, "other");
+    assert!(message.contains("only on Windows"), "{message}");
+    let status = json_stdout(&env.run(&["status", "--json"]));
+    assert_eq!(status["vaults"], Value::Array(Vec::new()));
+}
+
+/// Registered by hand, as this system does not add one.
+#[cfg(not(windows))]
+#[test]
+fn a_listed_ntfs_vault_is_refused_before_the_password() {
+    let env = TempEnv::new("listed-ntfs");
+    let file = made_elsewhere(&env, "old.rsv", VaultKind::Ntfs);
+    let app = env.dir.join("Library/Application Support/vvault");
+    fs::create_dir_all(&app).expect("app folder");
+    let entry = format!(
+        "[[vault]]\nname = \"old\"\nfile = '{}'\nmount = '{}'\n",
+        file.display(),
+        env.dir.join("old").display()
+    );
+    fs::write(app.join("vaults.toml"), entry).expect("write the list");
+
+    for args in [
+        &["on", "old", "--password-stdin", "--json"][..],
+        &["delete", "old", "--yes", "--password-stdin", "--json"],
+    ] {
+        // No password is given: the refusal comes first.
+        let message = assert_error_json(&env.run_with_stdin(args, ""), 1, "other");
+        assert!(message.contains("only on Windows"), "{message}");
+    }
+    assert!(file.is_file());
+}
+
+#[test]
+fn add_refuses_what_is_not_a_whole_vault() {
+    let env = TempEnv::new("add-broken");
+    let text = env.dir.join("notes.rsv");
+    fs::write(&text, "not a vault").expect("write");
+    let cut = made_elsewhere(&env, "cut.rsv", VaultKind::Shared);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&cut)
+        .and_then(|file| file.set_len(1 << 20))
+        .expect("cut the file short");
+    for path in [text, cut] {
+        let output = env.run(&["add", &path.display().to_string(), "--json"]);
+        assert_error_json(&output, 1, "other");
+    }
+
+    let missing = env.dir.join("none.rsv").display().to_string();
+    assert_error_json(&env.run(&["add", &missing, "--json"]), 3, "not_found");
+    let message = assert_error_json(&env.run(&["add", "--json"]), 7, "input_needed");
+    assert!(message.contains("<file>"), "{message}");
+    let status = json_stdout(&env.run(&["status", "--json"]));
+    assert_eq!(status["vaults"], Value::Array(Vec::new()));
 }

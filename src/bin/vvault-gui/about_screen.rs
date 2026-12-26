@@ -23,7 +23,7 @@ pub fn show(ui: &mut Ui) -> bool {
     theme::LEAD.paint(
         ui.painter(),
         pos2(left, title.rect.bottom() + 10.0),
-        "Password-locked vault files for Windows.",
+        "Password-locked vault files for Windows and Mac.",
         theme::BLACK,
         width,
     );

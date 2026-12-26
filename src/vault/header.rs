@@ -1,5 +1,7 @@
 //! Header encode/decode. Byte layout: `docs/format.md`.
 
+use serde::Serialize;
+
 use super::VaultError;
 use super::crypto::{KdfParams, NONCE_LEN, SALT_LEN, WRAPPED_KEY_LEN};
 
@@ -35,7 +37,8 @@ pub enum Adapter {
 }
 
 /// What a vault is, as told by its filesystem and adapter together.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum VaultKind {
     /// NTFS inside; opens on Windows only.
     Ntfs,
@@ -50,6 +53,11 @@ impl VaultKind {
     } else {
         Self::Shared
     };
+
+    /// Whether this system can turn it on: macOS has no driver that writes NTFS.
+    pub fn opens_here(self) -> bool {
+        cfg!(windows) || self == Self::Shared
+    }
 
     pub(super) fn tags(self) -> (GuestFs, Adapter) {
         match self {

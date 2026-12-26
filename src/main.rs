@@ -12,7 +12,7 @@ use zeroize::Zeroizing;
 use cli::{Cli, Command};
 use output::{Outcome, StatusResult, VaultState, VaultSummary};
 use vvault::ops::{self, NewVault, State};
-use vvault::vault::Fill;
+use vvault::vault::{Fill, VaultKind};
 use vvault::{Error, ErrorKind};
 
 fn main() -> ExitCode {
@@ -26,6 +26,7 @@ fn main() -> ExitCode {
             path,
             mount,
             drive,
+            shared,
             quick,
             password_stdin,
         } => create(CreateOptions {
@@ -34,11 +35,13 @@ fn main() -> ExitCode {
             path,
             mount,
             drive,
+            shared,
             quick,
             password_stdin,
             interactive,
             json,
         }),
+        Command::Add { file, name } => add(file, name),
         Command::On {
             name,
             password_stdin,
@@ -155,6 +158,7 @@ struct CreateOptions {
     path: Option<PathBuf>,
     mount: Option<PathBuf>,
     drive: Option<char>,
+    shared: bool,
     quick: bool,
     password_stdin: bool,
     interactive: console::Interactive,
@@ -168,6 +172,7 @@ fn create(options: CreateOptions) -> Result<Outcome, Error> {
         path,
         mount,
         drive,
+        shared,
         quick,
         password_stdin,
         interactive,
@@ -211,6 +216,7 @@ fn create(options: CreateOptions) -> Result<Outcome, Error> {
         file,
         mount,
         drive,
+        shared,
     })?;
 
     let password = if password_stdin {
@@ -238,6 +244,12 @@ fn create(options: CreateOptions) -> Result<Outcome, Error> {
         create()?
     };
     Ok(Outcome::Create(result))
+}
+
+fn add(file: Option<PathBuf>, name: Option<String>) -> Result<Outcome, Error> {
+    let file = file
+        .ok_or_else(|| Error::new(ErrorKind::InputNeeded, "missing file argument: pass <file>"))?;
+    Ok(Outcome::Add(ops::add(&file, name)?))
 }
 
 fn on(
@@ -355,10 +367,23 @@ fn status(interactive: console::Interactive) -> Result<Outcome, Error> {
             file: path,
             file_missing: vault.file_missing,
             mount: vault.access_path.clone(),
+            kind: vault.kind,
         });
-        rows.push(vec![vault.name, state_text, free, file, vault.access_path]);
+        let kind = match vault.kind {
+            Some(VaultKind::Ntfs) => "ntfs",
+            Some(VaultKind::Shared) => "shared",
+            None => "-",
+        };
+        rows.push(vec![
+            vault.name,
+            state_text,
+            free,
+            file,
+            vault.access_path,
+            kind.to_owned(),
+        ]);
     }
-    let headers = ["NAME", "STATE", "FREE", "FILE", "MOUNT"];
+    let headers = ["NAME", "STATE", "FREE", "FILE", "MOUNT", "KIND"];
     let human = if interactive.is_interactive() {
         console::styled_status_table(&headers, &rows)
     } else {

@@ -31,9 +31,9 @@ pub struct DeleteResult {
 
 /// Looks the vault up. Nothing is touched until its password is verified.
 pub fn begin_delete(name: &str) -> Result<PendingDelete, Error> {
-    Ok(PendingDelete {
-        entry: super::vault(name)?,
-    })
+    let entry = super::vault(name)?;
+    super::check_opens_here(&entry)?;
+    Ok(PendingDelete { entry })
 }
 
 impl PendingDelete {

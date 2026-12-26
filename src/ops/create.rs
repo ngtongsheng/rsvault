@@ -20,9 +20,9 @@ pub const MAX_NEW_PASSWORD: usize = 8 << 10;
 
 /// The smallest shared vault, in usable bytes. A Mac cannot push old blocks out of its cache on a much smaller disk,
 /// and then the vault does not turn on there.
-const MIN_SHARED_SIZE: u64 = 32 << 20;
+pub const MIN_SHARED_SIZE: u64 = 32 << 20;
 /// The largest one: its partition table counts sectors in 32 bits.
-const MAX_SHARED_SIZE: u64 = (2 << 40) - BLOCK_SIZE as u64;
+pub const MAX_SHARED_SIZE: u64 = (2 << 40) - BLOCK_SIZE as u64;
 
 fn check_size(kind: VaultKind, size: u64) -> Result<(), Error> {
     if kind == VaultKind::Shared && size < MIN_SHARED_SIZE {
@@ -64,12 +64,15 @@ pub struct NewVault {
     pub file: Option<PathBuf>,
     pub mount: Option<PathBuf>,
     pub drive: Option<char>,
+    /// Also opens on the other system. On a Mac every new vault does.
+    pub shared: bool,
 }
 
 /// A new vault that passed every check that needs no password.
 pub struct CreatePlan {
     entry: VaultEntry,
     size: u64,
+    kind: VaultKind,
     registry_dir: PathBuf,
 }
 
@@ -89,8 +92,15 @@ pub fn check_create(new: NewVault) -> Result<CreatePlan, Error> {
         file,
         mount,
         drive,
+        shared,
     } = new;
-    check_size(VaultKind::NATIVE, size)?;
+    let kind = if shared {
+        VaultKind::Shared
+    } else {
+        VaultKind::NATIVE
+    };
+    check_size(kind, size)?;
+    platform::check_drive(drive)?;
     let folder = default_folder()?;
     let file = file.unwrap_or_else(|| folder.join(format!("{name}.rsv")));
     let mount = mount.unwrap_or_else(|| folder.join(&name));
@@ -113,6 +123,7 @@ pub fn check_create(new: NewVault) -> Result<CreatePlan, Error> {
     Ok(CreatePlan {
         entry,
         size,
+        kind,
         registry_dir,
     })
 }
@@ -134,13 +145,14 @@ impl CreatePlan {
         let Self {
             entry,
             size,
+            kind,
             registry_dir,
         } = self;
         vault::create(
             &entry.file,
             password.as_bytes(),
             size / BLOCK_SIZE as u64,
-            VaultKind::NATIVE,
+            kind,
             KdfParams::default(),
             fill,
         )?;
@@ -191,6 +203,7 @@ mod tests {
         let plan = CreatePlan {
             entry: entry("new"),
             size: 8 << 20,
+            kind: VaultKind::NATIVE,
             registry_dir: dir.clone(),
         };
         register(&dir, entry("meanwhile")).unwrap();

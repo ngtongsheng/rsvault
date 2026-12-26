@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::Error;
 use crate::platform;
 use crate::registry::Registry;
-use crate::vault;
+use crate::vault::{self, VaultKind};
 
 /// A vault that is on, with the free bytes on its volume if known.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +35,8 @@ pub struct VaultStatus {
     pub file_missing: bool,
     /// Usable bytes; `None` when the file is missing, unreadable or too short to be a vault.
     pub size_bytes: Option<u64>,
+    /// `None` when the file is missing or its header cannot be read.
+    pub kind: Option<VaultKind>,
     /// The drive letter the vault appears as; `None` when it appears as a folder.
     pub drive: Option<char>,
     /// Where the vault appears when on: its folder or drive letter. Ends in a backslash on Windows.
@@ -67,6 +69,7 @@ pub fn status() -> Result<Vec<VaultStatus>, Error> {
                 size_bytes: fs::metadata(&entry.file)
                     .ok()
                     .and_then(|file| vault::usable_bytes(file.len())),
+                kind: vault::inspect(&entry.file).ok(),
                 drive: entry.drive,
                 access_path: platform::access_path(&entry),
                 name: entry.name,

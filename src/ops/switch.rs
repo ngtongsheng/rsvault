@@ -49,6 +49,7 @@ pub struct OffResult {
 
 pub fn check_on(name: &str) -> Result<OnPlan, Error> {
     let entry = super::vault(name)?;
+    super::check_opens_here(&entry)?;
     platform::check_on(&entry)?;
     Ok(OnPlan { entry })
 }

@@ -10,6 +10,7 @@ mod drive_letters;
 mod location_field;
 mod main_screen;
 mod prompt_dialog;
+mod shortcuts;
 mod size_field;
 mod state;
 mod title_bar;
@@ -20,6 +21,8 @@ use eframe::egui;
 use vvault::ui::theme;
 
 const TITLE: &str = "Vault";
+/// A Mac has no drive letters, keeps the window buttons on the left and calls its file manager Finder.
+const ON_A_MAC: bool = cfg!(target_os = "macos");
 const WINDOW_SIZE: [f32; 2] = [378.0, 672.0];
 
 fn main() -> eframe::Result {

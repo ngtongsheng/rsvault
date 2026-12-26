@@ -9,7 +9,7 @@ use vvault::ops::parse_size;
 #[command(
     name = "vvault",
     version,
-    about = "Password-locked vault files for Windows",
+    about = "Password-locked vault files for Windows and Mac",
     arg_required_else_help = true
 )]
 pub struct Cli {
@@ -23,7 +23,7 @@ pub struct Cli {
 #[derive(Subcommand)]
 pub enum Command {
     /// Create a vault file and register it. Non-interactive (--json or no TTY) needs <name>, --size and
-    /// --password-stdin; the folder defaults to %USERPROFILE%\vvault.
+    /// --password-stdin; the folder defaults to vvault in your home folder.
     Create {
         /// Vault name: a-z, 0-9 and inner '-'. Required without a TTY; prompts when omitted interactively.
         name: Option<String>,
@@ -36,9 +36,12 @@ pub enum Command {
         /// Empty folder the vault appears in when on [default: <folder>\<name>].
         #[arg(long)]
         mount: Option<PathBuf>,
-        /// Show the vault as this drive letter instead of the folder.
+        /// Windows only: show the vault as this drive letter instead of the folder.
         #[arg(long, value_parser = parse_drive)]
         drive: Option<char>,
+        /// Make a vault that opens on Windows and Mac, at least 32M. On a Mac every new vault does.
+        #[arg(long)]
+        shared: bool,
         /// Skip filling the vault with random-looking data: faster, but unused space shows as zeros.
         #[arg(long)]
         quick: bool,
@@ -46,8 +49,17 @@ pub enum Command {
         #[arg(long)]
         password_stdin: bool,
     },
-    /// Unlock a vault and show it in Explorer (asks the vvault service; no UAC prompt). Non-interactive
-    /// (--json or no TTY) needs <name> and --password-stdin and does not open Explorer.
+    /// Add a vault file that is already there, such as one made on another computer, to the list. Asks no password.
+    /// Non-interactive (--json or no TTY) needs <file>.
+    Add {
+        /// The vault file.
+        file: Option<PathBuf>,
+        /// Vault name [default: the file's name without .rsv].
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Unlock a vault and show it in Explorer or Finder (on Windows this asks the vvault service; no UAC prompt).
+    /// Non-interactive (--json or no TTY) needs <name> and --password-stdin and opens no window.
     On {
         /// Vault name; prompts with a numbered list when omitted interactively.
         name: Option<String>,

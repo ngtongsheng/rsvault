@@ -41,6 +41,11 @@ pub fn create_folder(path: &Path) -> io::Result<()> {
     std::fs::create_dir_all(path)
 }
 
+/// `create` check: every letter that parses is one of Windows'; the service refuses one that is in use.
+pub fn check_drive(_drive: Option<char>) -> Result<(), Error> {
+    Ok(())
+}
+
 /// The service closes the volume itself, so a mount folder may be anywhere.
 pub fn check_mount_folder(_mount: &Path) -> Result<(), Error> {
     Ok(())

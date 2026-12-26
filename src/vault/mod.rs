@@ -3,6 +3,7 @@
 
 mod crypto;
 mod header;
+mod inspect;
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -14,6 +15,7 @@ pub use crypto::KdfParams;
 use crypto::{MasterKey, SectorCipher};
 pub use header::VaultKind;
 use header::{AAD_LEN, BACKUP_LEN, DATA_OFFSET, HEADER_LEN, Header};
+pub use inspect::inspect;
 
 const HEADER_BLOCKS: u64 = DATA_OFFSET / BLOCK_SIZE as u64;
 const BACKUP_BLOCKS: u64 = BACKUP_LEN / BLOCK_SIZE as u64;
@@ -207,8 +209,7 @@ fn open_header_copy(
 ) -> Result<(Header, VaultKind, MasterKey), VaultError> {
     let header = Header::decode(bytes)?;
     let kind = header.kind()?;
-    // macOS has no driver that writes NTFS.
-    if kind == VaultKind::Ntfs && !cfg!(windows) {
+    if !kind.opens_here() {
         return Err(VaultError::WrongOs(header.adapter.name()));
     }
     let master = crypto::unwrap_master_key(

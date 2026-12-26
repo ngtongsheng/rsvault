@@ -6,9 +6,13 @@ use std::path::PathBuf;
 use vvault::Error;
 use vvault::ops::{State, VaultStatus};
 use vvault::ui::Password;
+use vvault::vault::VaultKind;
 
+use crate::ON_A_MAC;
 use crate::create_form::CreateForm;
 use crate::worker::{Action, Command, Event};
+
+const FILE_MANAGER: &str = if ON_A_MAC { "Finder" } else { "Explorer" };
 
 #[derive(Default)]
 enum List {
@@ -156,6 +160,14 @@ impl ViewState {
         if vault.file_missing {
             return "FILE MISSING".to_owned();
         }
+        if !opens_here(vault) {
+            let size = vault.size_bytes.map(format_size);
+            return ["WINDOWS ONLY".to_owned()]
+                .into_iter()
+                .chain(size)
+                .collect::<Vec<_>>()
+                .join(" · ");
+        }
         let mut parts = vec![match vault.state {
             State::On { .. } => "ON".to_owned(),
             State::Off => "LOCKED".to_owned(),
@@ -179,6 +191,10 @@ impl ViewState {
         }
         let vault = self.vaults().iter().find(|vault| vault.name == name)?;
         let file_missing = vault.file_missing;
+        if !opens_here(vault) {
+            self.refuse_here(name);
+            return None;
+        }
         match vault.state {
             State::On { .. } => {
                 self.note = None;
@@ -217,7 +233,29 @@ impl ViewState {
     pub fn open_delete(&mut self, name: &str) {
         self.menu = None;
         self.note = None;
+        if self
+            .vaults()
+            .iter()
+            .any(|vault| vault.name == name && !opens_here(vault))
+        {
+            self.refuse_here(name);
+            return;
+        }
         self.open_prompt(Action::Delete, name.to_owned(), None);
+    }
+
+    /// Said instead of asking for a password that could not open anything here.
+    fn refuse_here(&mut self, name: &str) {
+        self.note = Some(Note::error(format!("{name} opens only on Windows")));
+    }
+
+    /// What came of adding a vault file: its name, or why not.
+    pub fn added(&mut self, result: Result<String, Error>) {
+        self.menu = None;
+        self.note = Some(match result {
+            Ok(name) => Note::plain(format!("{name} added")),
+            Err(e) => Note::error(e.message),
+        });
     }
 
     pub fn open_about(&mut self) {
@@ -309,7 +347,7 @@ impl ViewState {
     pub fn folder_opened(&mut self, name: &str, result: Result<(), Error>) {
         self.menu = None;
         self.note = Some(match result {
-            Ok(()) => Note::plain(format!("{name} opened in Explorer")),
+            Ok(()) => Note::plain(format!("{name} opened in {FILE_MANAGER}")),
             Err(e) => Note::error(format!("{name}: {}", e.message)),
         });
     }
@@ -402,6 +440,11 @@ impl ViewState {
             State::On { .. } | State::Off => None,
         })
     }
+}
+
+/// False for an NTFS vault on a Mac.
+fn opens_here(vault: &VaultStatus) -> bool {
+    vault.kind.is_none_or(VaultKind::opens_here)
 }
 
 pub fn is_on(vault: &VaultStatus) -> bool {

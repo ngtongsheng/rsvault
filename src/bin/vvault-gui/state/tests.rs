@@ -1,6 +1,7 @@
 use super::*;
 use crate::create_form::{ShowAs, SizeUnit, Step};
 use vvault::ErrorKind;
+use vvault::vault::VaultKind;
 
 const ON: State = State::On { free_bytes: None };
 
@@ -10,6 +11,7 @@ fn vault(name: &str, state: State) -> VaultStatus {
         file: format!("C:\\vaults\\{name}.rsv").into(),
         file_missing: false,
         size_bytes: Some(8 << 30),
+        kind: Some(VaultKind::NATIVE),
         drive: None,
         access_path: format!("C:\\vaults\\{name}\\"),
         state,
@@ -433,6 +435,8 @@ fn a_name_taken_meanwhile_leads_back_to_the_first_step() {
 fn no_free_letter_stops_the_second_step() {
     let mut view = showing(vec![]);
     view.open_create(PathBuf::from("C:\\vaults"), vec![]);
+    // Drive letters are a Windows choice, so the Windows form is tested everywhere.
+    form(&mut view).mac = false;
     form(&mut view).name = "new".to_owned();
     view.confirm();
     form(&mut view).show_as = ShowAs::Drive;
@@ -448,4 +452,34 @@ fn formats_sizes() {
     assert_eq!(format_size(3 << 29), "1.5 GB");
     assert_eq!(format_size(2 << 40), "2 TB");
     assert_eq!(format_size(512), "0.5 KB");
+}
+
+#[test]
+fn an_added_vault_is_told_and_a_refused_file_says_why() {
+    let mut view = showing(vec![]);
+    view.added(Ok("photos".to_owned()));
+    assert_eq!(view.status_line().text, "photos added");
+    assert!(!view.status_line().is_error);
+    view.added(Err(Error::other("not a vvault file")));
+    assert_eq!(view.status_line().text, "not a vvault file");
+    assert!(view.status_line().is_error);
+}
+
+/// Only there can a vault be one that does not open.
+#[cfg(not(windows))]
+#[test]
+fn an_ntfs_vault_asks_for_no_password() {
+    let ntfs = VaultStatus {
+        kind: Some(VaultKind::Ntfs),
+        ..vault("old", State::Off)
+    };
+    let mut view = showing(vec![ntfs]);
+    assert_eq!(line(&view), "WINDOWS ONLY · 8 GB");
+    assert!(view.click_box("old").is_none());
+    assert!(view.overlay().is_none());
+    assert_eq!(view.status_line().text, "old opens only on Windows");
+    view.toggle_menu("old");
+    view.open_delete("old");
+    assert!(view.overlay().is_none());
+    assert!(view.status_line().is_error);
 }

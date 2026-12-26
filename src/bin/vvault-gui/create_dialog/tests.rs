@@ -23,6 +23,10 @@ impl Window {
         ctx.enable_accesskit();
         let mut view = ViewState::default();
         view.open_create(PathBuf::from(r"C:\vaults"), free_letters);
+        // The drive grid is a Windows choice, so the Windows form is tested everywhere.
+        if let Some(Overlay::Create(form)) = view.overlay_mut() {
+            form.mac = false;
+        }
         let mut window = Self {
             ctx,
             view,

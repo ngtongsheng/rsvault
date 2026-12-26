@@ -3,12 +3,30 @@
 use eframe::egui::Ui;
 use vvault::ui::{Caption, ErrorText, OptionGrid, PathField, Segmented, sizes};
 
-use crate::create_form::{CreateForm, NO_FREE_LETTER, ShowAs};
+use crate::create_form::{CreateForm, NO_FREE_LETTER, OpensOn, ShowAs};
 
 const COLUMNS: usize = 7;
 
 /// Returns true when the user asks for the folder picker.
 pub fn show(ui: &mut Ui, form: &mut CreateForm) -> bool {
+    if form.mac {
+        ui.add(Caption::new("Folder"));
+        ui.add_space(sizes::LABEL_GAP);
+        return show_folder(ui, form);
+    }
+    let browse = show_place(ui, form);
+    ui.add_space(sizes::PART_GAP);
+    show_opens_on(ui, form);
+    browse
+}
+
+fn show_folder(ui: &mut Ui, form: &CreateForm) -> bool {
+    ui.add(PathField::new("Choose folder", &form.folder))
+        .clicked()
+}
+
+/// A folder or a drive letter. Returns true when the user asks for the folder picker.
+fn show_place(ui: &mut Ui, form: &mut CreateForm) -> bool {
     ui.add(Caption::new("Show as"));
     ui.add_space(sizes::LABEL_GAP);
     let switch = Segmented::new("Show as", form.show_as)
@@ -20,14 +38,28 @@ pub fn show(ui: &mut Ui, form: &mut CreateForm) -> bool {
     }
     ui.add_space(sizes::PART_GAP);
     match form.show_as {
-        ShowAs::Folder => ui
-            .add(PathField::new("Choose folder", &form.folder))
-            .clicked(),
+        ShowAs::Folder => show_folder(ui, form),
         ShowAs::Drive => {
             show_drive(ui, form);
             false
         }
     }
+}
+
+fn show_opens_on(ui: &mut Ui, form: &mut CreateForm) {
+    ui.add(Caption::new("Opens on"));
+    ui.add_space(sizes::LABEL_GAP);
+    let switch = Segmented::new("Opens on", form.opens_on)
+        .option(OpensOn::Windows, "Windows only")
+        .option(OpensOn::WindowsAndMac, "Windows and Mac");
+    if let Some(picked) = switch.show(ui) {
+        form.opens_on = picked;
+        form.error = None;
+    }
+    ui.add_space(sizes::LABEL_GAP);
+    ui.add(Caption::new(
+        "For Mac too: a crash can damage files more easily",
+    ));
 }
 
 fn show_drive(ui: &mut Ui, form: &mut CreateForm) {
@@ -60,6 +92,7 @@ mod tests {
         theme::install(&ctx);
         ctx.enable_accesskit();
         let mut form = CreateForm::new(PathBuf::from(r"C:\vaults"), vec![]);
+        form.mac = false;
         form.show_as = ShowAs::Drive;
         let mut output = ctx.run_ui(Default::default(), |ui| {
             show(ui, &mut form);

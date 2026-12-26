@@ -6,7 +6,7 @@ use vvault::ops::{self, NewVault};
 use vvault::ui::Password;
 use zeroize::Zeroizing;
 
-use crate::drive_letters;
+use crate::{ON_A_MAC, drive_letters};
 
 const DEFAULT_SIZE: &str = "1";
 pub const NO_FREE_LETTER: &str = "No drive letter is free.";
@@ -59,6 +59,13 @@ impl SizeUnit {
     }
 }
 
+/// Which systems can turn the new vault on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpensOn {
+    Windows,
+    WindowsAndMac,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShowAs {
     Folder,
@@ -73,6 +80,10 @@ pub struct CreateForm {
     /// The digits of the size, counted in `unit`.
     pub size: String,
     pub unit: SizeUnit,
+    /// Made on a Mac: there is no drive letter to pick, and every vault opens on Windows too.
+    pub mac: bool,
+    /// The choice on Windows.
+    pub opens_on: OpensOn,
     pub show_as: ShowAs,
     /// Where the vault file and the mount folder go when the vault appears as a folder.
     pub folder: PathBuf,
@@ -91,6 +102,8 @@ impl CreateForm {
             name: String::new(),
             size: DEFAULT_SIZE.to_owned(),
             unit: SizeUnit::Gb,
+            mac: ON_A_MAC,
+            opens_on: OpensOn::Windows,
             show_as: ShowAs::Folder,
             folder,
             letter: drive_letters::preselect(&free_letters),
@@ -99,6 +112,10 @@ impl CreateForm {
             repeat: Password::default(),
             error: None,
         }
+    }
+
+    fn shared(&self) -> bool {
+        self.mac || self.opens_on == OpensOn::WindowsAndMac
     }
 
     /// The name as it will be stored.
@@ -167,6 +184,7 @@ impl CreateForm {
             file,
             mount,
             drive,
+            shared: self.shared(),
         };
         Ok((new, self.password.take()))
     }
@@ -183,7 +201,12 @@ impl CreateForm {
         if taken.contains(&name.as_str()) {
             return Err("That name is taken.".to_owned());
         }
-        Ok((name, self.size_bytes()?))
+        let size = self.size_bytes()?;
+        // On Windows the choice comes on the next step, which checks the size for it.
+        if self.mac {
+            self.check_shared_size(size)?;
+        }
+        Ok((name, size))
     }
 
     fn size_bytes(&self) -> Result<u64, String> {
@@ -203,9 +226,32 @@ impl CreateForm {
         Ok(bytes)
     }
 
-    /// The second step's check: the vault file, mount folder and drive letter of a vault called `name`.
+    fn check_shared_size(&self, size: u64) -> Result<(), String> {
+        if size > ops::MAX_SHARED_SIZE {
+            return Err("That size is too large.".to_owned());
+        }
+        if size < ops::MIN_SHARED_SIZE {
+            let smallest = ops::MIN_SHARED_SIZE >> 20;
+            return Err(match self.mac {
+                true => format!("The smallest vault is {smallest} MB."),
+                false => format!("A vault for Windows and Mac is at least {smallest} MB."),
+            });
+        }
+        Ok(())
+    }
+
+    /// The second step's check: the vault file, mount folder and drive letter of a vault called `name`, and on Windows
+    /// whether its size goes with the systems it is for.
     fn place(&self, name: &str) -> Result<Location, String> {
-        match self.show_as {
+        if self.shared() {
+            self.check_shared_size(self.size_bytes()?)?;
+        }
+        let show_as = if self.mac {
+            ShowAs::Folder
+        } else {
+            self.show_as
+        };
+        match show_as {
             ShowAs::Folder => Ok((
                 Some(self.folder.join(format!("{name}.rsv"))),
                 Some(self.folder.join(name)),
@@ -236,6 +282,7 @@ mod tests {
     /// A filled form for a vault of `size` MB.
     fn form(name: &str, size: &str) -> CreateForm {
         let mut form = CreateForm::new(PathBuf::from(r"C:\vaults"), vec!['D', 'R']);
+        form.mac = false;
         form.name = name.to_owned();
         form.size = size.to_owned();
         form.unit = SizeUnit::Mb;
@@ -328,6 +375,7 @@ mod tests {
     #[test]
     fn each_step_checks_only_its_own_fields() {
         let mut form = CreateForm::new(PathBuf::from(r"C:\vaults"), vec!['R']);
+        form.mac = false;
         form.name = "a".to_owned();
         assert!(form.advance(&[]).is_none());
         assert_eq!((form.step, &form.error), (Step::Place, &None));
@@ -357,6 +405,60 @@ mod tests {
         form.step = Step::Password;
         assert!(form.advance(&[]).is_none());
         assert_eq!((form.step, form.error), (Step::Place, None));
+    }
+
+    #[test]
+    fn a_vault_is_for_windows_only_until_the_other_choice_is_taken() {
+        let mut form = form("a", "32");
+        assert_eq!(form.opens_on, OpensOn::Windows);
+        assert!(!accepted(&mut form).0.shared);
+
+        let mut form = self::form("a", "32");
+        form.opens_on = OpensOn::WindowsAndMac;
+        assert!(accepted(&mut form).0.shared);
+    }
+
+    #[test]
+    fn a_small_vault_is_refused_on_the_step_where_it_becomes_one_for_both() {
+        let mut small = form("a", "31");
+        assert!(small.advance(&[]).is_none());
+        assert_eq!(small.step, Step::Place);
+        small.opens_on = OpensOn::WindowsAndMac;
+        assert!(small.advance(&[]).is_none());
+        let why = "A vault for Windows and Mac is at least 32 MB.";
+        assert_eq!(
+            (small.step, small.error.as_deref()),
+            (Step::Place, Some(why))
+        );
+        small.opens_on = OpensOn::Windows;
+        assert!(small.advance(&[]).is_none());
+        assert_eq!(small.step, Step::Password);
+    }
+
+    #[test]
+    fn a_vault_for_both_has_a_largest_size() {
+        let mut form = form("a", "2");
+        form.unit = SizeUnit::Tb;
+        form.opens_on = OpensOn::WindowsAndMac;
+        let why = "That size is too large.".to_owned();
+        assert_eq!(refusal(form), (Step::Place, why));
+    }
+
+    #[test]
+    fn on_a_mac_every_vault_is_for_both_and_has_no_drive() {
+        let mut small = form("a", "31");
+        small.mac = true;
+        let why = "The smallest vault is 32 MB.".to_owned();
+        assert_eq!(refusal(small), (Step::Name, why));
+
+        let mut form = form("a", "32");
+        form.mac = true;
+        // Whatever the fields that the Mac does not show say.
+        form.show_as = ShowAs::Drive;
+        let (new, _) = accepted(&mut form);
+        assert!(new.shared);
+        assert_eq!(new.drive, None);
+        assert_eq!(new.mount, Some(PathBuf::from(r"C:\vaults").join("a")));
     }
 
     #[test]
