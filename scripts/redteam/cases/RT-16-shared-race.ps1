@@ -14,8 +14,8 @@ $new = 'rtsharednew'
 $mount = Get-Mount $name
 $racing = $false
 try {
-    New-SharedVault $name 'shared-blank.rsv.gz'
-    New-SharedVault $new 'shared-blank.rsv.gz'
+    New-SharedVault $name
+    New-SharedVault $new
     Invoke-Vault "on $name --password-stdin"
     $wrote = Invoke-Owner "[IO.File]::WriteAllText('$mount\secret.txt', '$marker'); 'WROTE'"
     if ($wrote -ne 'WROTE') { return "ERROR: the owner cannot write: $wrote" }
@@ -26,7 +26,10 @@ try {
     foreach ($round in 1..35) {
         $vault = $(if ($round -le 30) { $name } else { $new })
         $folder = Get-Mount $vault
-        if ($vault -eq $new) { Set-VaultFile $new 'shared-blank.rsv.gz' }
+        if ($vault -eq $new) {
+            Invoke-Vault "delete $new --yes --password-stdin"
+            New-SharedVault $new
+        }
         $racing = $true
         Start-Race $last $true
         $clock = [Diagnostics.Stopwatch]::StartNew()

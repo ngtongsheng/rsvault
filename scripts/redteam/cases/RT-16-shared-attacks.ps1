@@ -11,7 +11,7 @@ param([hashtable]$Rig)
 $name = 'rtsharedattack'
 $mount = Get-Mount $name
 try {
-    New-SharedVault $name 'shared-blank.rsv.gz'
+    New-SharedVault $name
     Invoke-Vault "on $name --password-stdin"
     $use = Invoke-Owner @"
 [IO.File]::WriteAllText('$mount\secret.txt', '$marker')

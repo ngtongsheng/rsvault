@@ -40,7 +40,7 @@ function Invoke-Vault([string]$Arguments) {
 
 function Get-Mount([string]$Name) { return "$homeDir\vvault\$Name" }
 
-# There is no option for a shared vault on Windows yet: a fixture made on a Mac takes the place of the vault's file.
+# Puts a fixture made on a Mac in the place of the vault's file.
 function Set-VaultFile([string]$Name, [string]$Fixture) {
     $from = New-Object IO.Compression.GZipStream([IO.File]::OpenRead((Join-Path $fixtures $Fixture)), [IO.Compression.CompressionMode]::Decompress)
     $to = [IO.File]::Open("$homeDir\vvault\$Name.rsv", 'Open', 'Write')
@@ -48,8 +48,8 @@ function Set-VaultFile([string]$Name, [string]$Fixture) {
 }
 
 function New-SharedVault([string]$Name, [string]$Fixture) {
-    Invoke-Vault "create $Name --size 32M --quick --password-stdin"
-    Set-VaultFile $Name $Fixture
+    Invoke-Vault "create $Name --size 32M --shared --quick --password-stdin"
+    if ($Fixture) { Set-VaultFile $Name $Fixture }
 }
 
 # Leaves nothing on, also after a failure.

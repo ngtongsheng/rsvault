@@ -11,7 +11,7 @@ $name = 'rtsharedcrash'
 $mount = Get-Mount $name
 try {
     $before = Get-Setting
-    New-SharedVault $name 'shared-blank.rsv.gz'
+    New-SharedVault $name
     Start-Background $owner 'crash' "`$env:APPDATA = '$app'; `$env:USERPROFILE = '$homeDir'; 'dummy-pass' | & '$exe' on $name --password-stdin --json 2>&1"
     $service = (Get-CimInstance Win32_Service -Filter "Name='vvault'").ProcessId
     $deadline = (Get-Date).AddSeconds(60)

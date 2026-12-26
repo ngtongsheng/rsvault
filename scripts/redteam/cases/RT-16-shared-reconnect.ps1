@@ -15,7 +15,7 @@ $racing = $false
 $holding = $false
 $readAgain = { (Invoke-Owner "try { [IO.File]::ReadAllText('$mount\secret.txt') } catch { 'NO' }") -eq $marker }
 try {
-    New-SharedVault $name 'shared-blank.rsv.gz'
+    New-SharedVault $name
     Invoke-Vault "on $name --password-stdin"
     $wrote = Invoke-Owner "[IO.File]::WriteAllText('$mount\secret.txt', '$marker'); 'WROTE'"
     if ($wrote -ne 'WROTE') { return "ERROR: the owner cannot write: $wrote" }

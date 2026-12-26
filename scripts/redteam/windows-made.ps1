@@ -15,10 +15,7 @@ function Vault { 'dummy-pass' | & $exe @args --json; if ($LASTEXITCODE -ne 0) { 
 Install '/i'
 try {
     $mount = "$env:USERPROFILE\vvault\winmade"
-    Vault create winmade --size 32M --quick --password-stdin
-    $from = New-Object IO.Compression.GZipStream([IO.File]::OpenRead("$PSScriptRoot\..\..\tests\fixtures\shared-blank.rsv.gz"), [IO.Compression.CompressionMode]::Decompress)
-    $to = [IO.File]::Open("$mount.rsv", 'Open', 'Write')
-    $from.CopyTo($to); $to.Close(); $from.Close()
+    Vault create winmade --size 32M --shared --quick --password-stdin
     foreach ($time in 1..3) {
         $clock = [Diagnostics.Stopwatch]::StartNew()
         Vault on winmade --password-stdin
