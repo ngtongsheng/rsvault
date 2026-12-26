@@ -21,6 +21,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2.9.3
       - name: Format
         run: cargo fmt --all --check
@@ -28,3 +29,6 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
         run: cargo test
+      # Type-checks the Mac code without a Mac; running it needs one.
+      - name: Check the Mac build
+        run: cargo check --all-targets --target aarch64-apple-darwin

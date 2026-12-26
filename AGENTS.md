@@ -1,7 +1,7 @@
 # Vault
 
-Windows-only Rust tool that creates a password-locked vault file and toggles it on (a normal Windows folder or
-drive) or off (only an opaque file left). One crate: library plus the `vvault` and `vvault-gui`
+Rust tool that creates a password-locked vault file and toggles it on (a normal Windows folder or
+drive) or off (only an opaque file left). Windows only so far: on a Mac it builds, but cannot turn a vault on yet. One crate: library plus the `vvault` and `vvault-gui`
 binaries. Dual licensed MIT OR Apache-2.0. Repository: https://github.com/ngtongsheng/vvault.
 
 ## Layout
@@ -13,18 +13,22 @@ binaries. Dual licensed MIT OR Apache-2.0. Repository: https://github.com/ngtong
 | `examples/gallery/` | every component in every state (`cargo run --example gallery`); never shipped |
 | `src/ops/` | status, create, on, off and delete, shared by the CLI and the window; prints and prompts nothing |
 | `src/vault/` | vault file format, Argon2id key derivation, AES-256-XTS sectors, page-locked keys |
-| `src/iscsi/` | the loopback iSCSI target, including one-way CHAP (`chap.rs`) |
-| `src/service.rs`, `src/ipc.rs`, `src/server.rs` | the LocalSystem service, the named-pipe protocol, one target per vault that is on |
-| `src/mount.rs`, `src/storage.rs`, `src/volume_acl.rs`, `src/automount.rs` | attach and detach through the Windows initiator (WMI), the volume access list |
-| `src/registry.rs` | the per-user list of vaults, `%APPDATA%\vvault\vaults.toml` |
+| `src/iscsi/` | the loopback iSCSI target, including one-way CHAP (`chap.rs`); used on Windows, plain TCP, so its tests run on both |
+| `src/windows/platform.rs`, `src/mac/platform.rs` | the same functions for each system: home and app folder, on, off, what is on, the file manager. `ops` calls only these, as `crate::platform` |
+| `src/windows/`: `service.rs`, `ipc.rs`, `server.rs` | the LocalSystem service, the named-pipe protocol, one target per vault that is on |
+| `src/windows/`: `mount.rs`, `storage.rs`, `volume_acl.rs`, `automount.rs` | attach and detach through the Windows initiator (WMI), the volume access list |
+| `src/registry.rs` | the per-user list of vaults, `%APPDATA%\vvault\vaults.toml` or `~/Library/Application Support/vvault/vaults.toml` |
 | `tests/` | `vault.rs`, `loopback.rs`, `cli.rs`, `redteam.rs` (red-team proofs of concept) |
 | `scripts/` | `check.sh`, MSI build and install test, benchmark, two-vault run, red-team runner |
 | `wix/`, `packaging/winget/` | MSI definition and its install-time script, winget manifest |
 
 ## Checks
 - `bash scripts/check.sh` before every commit: `cargo fmt --check`, `cargo clippy --all-targets -D warnings`,
-  `cargo test`. Run it in Git Bash, not WSL. Rust comes from `rust-toolchain.toml`; `mise install` fetches it, and
+  `cargo test`. On Windows run it in Git Bash, not WSL. Rust comes from `rust-toolchain.toml`; `mise install` fetches it, and
   `mise exec -- bash scripts/check.sh` works when cargo is not on PATH.
+- `cfg` for a system goes on modules and items where the two meet, not inside functions. A test that needs one system is
+  gated with its module. On a Mac, `cargo clippy --all-targets --target x86_64-pc-windows-msvc` finds most Windows
+  errors; CI runs the Windows tests and type-checks the Mac code.
 - `unsafe` is forbidden crate-wide. Fix lint causes; never silence lints to pass.
 - Read the resolved version's docs before using a version-sensitive crate.
 - Test crypto, format parsing and transforms. Skip glue.
@@ -33,7 +37,7 @@ binaries. Dual licensed MIT OR Apache-2.0. Repository: https://github.com/ngtong
 ## Safety
 - Passwords in tests and scripts are dummy values. Never use a real password or a real vault.
 - Test vaults are small (64 MiB or less), live under the temp directory, and mount at temp folders.
-- Tests that run the CLI redirect `APPDATA` and `USERPROFILE` to a temp directory so the real vault registry is never read or written.
+- Tests that run the CLI redirect `APPDATA`, `USERPROFILE` and `HOME` to a temp directory so the real vault registry is never read or written.
 - Elevated steps (MSI install and uninstall, the service, mounting, `scripts/redteam/run-elevated.ps1`) are for a
   human on a disposable machine. An agent shell cannot elevate and must not try to.
 
