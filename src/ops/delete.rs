@@ -5,12 +5,10 @@ use std::fs::{self, File};
 use serde::Serialize;
 use zeroize::Zeroizing;
 
-use super::{explorer_path, on_vaults, reply_message};
+use crate::mount_folder;
+use crate::platform;
 use crate::registry::{Registry, VaultEntry};
 use crate::vault;
-use crate::windows::explorer;
-use crate::windows::ipc::{self, Request};
-use crate::windows::mount;
 use crate::{Error, ErrorKind};
 
 /// A vault that waits for its password. It may still be on.
@@ -72,26 +70,24 @@ impl PendingDelete {
 
 impl VerifiedDelete {
     /// Turns the vault off if it is on, then removes its mount folder, vault file and registry entry;
-    /// `close_explorer` closes windows showing it first. A mount folder with files in it stops the delete
-    /// before anything is removed.
-    pub fn remove(self, close_explorer: bool) -> Result<DeleteResult, Error> {
+    /// `close_windows` closes the file manager's windows showing it first. A mount folder with files in it stops
+    /// the delete before anything is removed.
+    pub fn remove(self, close_windows: bool) -> Result<DeleteResult, Error> {
         let entry = self.entry;
         // If the service cannot be asked, Windows itself refuses to delete a file that is being served.
-        let is_on = on_vaults()
+        let is_on = platform::on_vaults()
             .unwrap_or_default()
             .iter()
             .any(|vault| vault.name == entry.name);
         let mut off_message = None;
         if is_on {
-            off_message = Some(reply_message(ipc::request(&Request::Off {
-                name: entry.name.clone(),
-            })?)?);
+            off_message = Some(platform::turn_off(&entry)?);
         }
-        if close_explorer {
-            explorer::close(&explorer_path(&entry));
+        if close_windows {
+            platform::close_file_manager(&entry);
         }
         // Only now: while the vault is on, the mount folder shows the vault's own files.
-        mount::check_absent_or_empty_folder(&entry.mount)?;
+        mount_folder::check_absent_or_empty_folder(&entry.mount)?;
         if entry.mount.exists() {
             fs::remove_dir(&entry.mount).map_err(|e| {
                 Error::other(format!("mount folder {}: {e}", entry.mount.display()))
@@ -111,7 +107,7 @@ impl VerifiedDelete {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use std::fs::OpenOptions;
     use std::os::windows::fs::OpenOptionsExt;

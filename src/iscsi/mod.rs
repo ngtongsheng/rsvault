@@ -153,7 +153,16 @@ mod tests {
 
     /// Whether the target hangs up on `client` within `wait`.
     fn closes_within(client: &mut TcpStream, wait: Duration) -> bool {
-        client.set_read_timeout(Some(wait)).unwrap();
+        let set = client.set_read_timeout(Some(wait));
+        // What macOS answers for a connection that is already closed.
+        if cfg!(target_os = "macos")
+            && set
+                .as_ref()
+                .is_err_and(|e| e.kind() == io::ErrorKind::InvalidInput)
+        {
+            return true;
+        }
+        set.unwrap();
         match client.read(&mut [0; 1]) {
             Ok(n) => n == 0,
             Err(e) => matches!(

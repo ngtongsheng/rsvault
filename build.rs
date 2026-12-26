@@ -10,6 +10,10 @@ const RT_GROUP_ICON: u16 = 14;
 const ICO_ENTRY: usize = 16;
 
 fn main() {
+    // Of the target, not of the machine that builds.
+    if env::var_os("CARGO_CFG_WINDOWS").is_none() {
+        return;
+    }
     println!("cargo::rerun-if-changed={ICON}");
     let ico = fs::read(ICON).expect("read the icon");
     let images = usize::from(u16::from_le_bytes([ico[4], ico[5]]));

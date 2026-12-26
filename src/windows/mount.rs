@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use std::thread;
 use std::time::Duration;
 
+use crate::mount_folder::{ensure_empty, folder_error};
 use crate::registry::VaultEntry;
 use crate::windows::fresh_volume;
 use crate::windows::server::{IQN_PREFIX, VaultServer};
@@ -52,36 +53,9 @@ const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 /// Opens a directory handle.
 pub const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
 
-fn folder_error(folder: &Path, e: &impl std::fmt::Display, kind: io::ErrorKind) -> io::Error {
-    io::Error::new(kind, format!("mount folder {}: {e}", folder.display()))
-}
-
-fn ensure_empty(folder: &Path) -> Result<(), Error> {
-    match fs::read_dir(folder)?.next() {
-        None => Ok(()),
-        Some(_) => Err(Error::new(
-            ErrorKind::Conflict,
-            format!("mount folder {} is not empty", folder.display()),
-        )),
-    }
-}
-
 /// The CLI, as the user: creates `folder` if missing, then requires it to be empty.
 pub fn ensure_empty_folder(folder: &Path) -> Result<(), Error> {
     fs::create_dir_all(folder).map_err(|e| folder_error(folder, &e, e.kind()))?;
-    ensure_empty(folder)
-}
-
-/// `create` check: the mount folder may not exist yet, but if it does it must be an empty folder.
-pub fn check_absent_or_empty_folder(folder: &Path) -> Result<(), Error> {
-    if !folder.exists() {
-        return Ok(());
-    }
-    let meta = fs::metadata(folder).map_err(|e| folder_error(folder, &e, e.kind()))?;
-    if !meta.is_dir() {
-        let error = folder_error(folder, &"is not a folder", io::ErrorKind::InvalidInput);
-        return Err(Error::new(ErrorKind::Conflict, error.to_string()));
-    }
     ensure_empty(folder)
 }
 

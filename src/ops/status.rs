@@ -3,11 +3,20 @@
 use std::fs;
 use std::path::PathBuf;
 
-use super::on_vaults;
+use serde::{Deserialize, Serialize};
+
 use crate::Error;
+use crate::platform;
 use crate::registry::Registry;
 use crate::vault;
-use crate::windows::mount::AccessPath;
+
+/// A vault that is on, with the free bytes on its volume if known.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OnVault {
+    pub name: String,
+    pub free_bytes: Option<u64>,
+}
 
 #[derive(Debug)]
 pub enum State {
@@ -28,7 +37,7 @@ pub struct VaultStatus {
     pub size_bytes: Option<u64>,
     /// The drive letter the vault appears as; `None` when it appears as a folder.
     pub drive: Option<char>,
-    /// Where the vault appears when on: its folder or drive letter, ending in a backslash.
+    /// Where the vault appears when on: its folder or drive letter. Ends in a backslash on Windows.
     pub access_path: String,
     pub state: State,
 }
@@ -38,7 +47,7 @@ pub fn status() -> Result<Vec<VaultStatus>, Error> {
     if registry.vaults.is_empty() {
         return Ok(Vec::new());
     }
-    let on = on_vaults();
+    let on = platform::on_vaults();
     let vaults = registry
         .vaults
         .into_iter()
@@ -59,7 +68,7 @@ pub fn status() -> Result<Vec<VaultStatus>, Error> {
                     .ok()
                     .and_then(|file| vault::usable_bytes(file.len())),
                 drive: entry.drive,
-                access_path: AccessPath::of(&entry).display(),
+                access_path: platform::access_path(&entry),
                 name: entry.name,
                 file: entry.file,
                 state,

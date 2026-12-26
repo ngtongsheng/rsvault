@@ -6,8 +6,7 @@
 use std::fs;
 use std::io::{self, Read};
 use std::net::TcpStream;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 
@@ -156,48 +155,56 @@ fn rt_04_unlock_refuses_costs_above_what_any_release_wrote() {
 
 /// RT-15: the winget manifests name one old release, and the script that fills them changes only the hash. Secure
 /// behaviour: the filled manifests name the release whose SHA256SUMS was given, in all three files.
-#[test]
-fn rt_15_winget_manifests_name_the_release_they_are_filled_from() {
-    const VERSION: &str = "9.8.7";
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let dir = TempPath::new("rt15");
-    fs::create_dir_all(&dir.0).unwrap();
-    let sums = dir.0.join("SHA256SUMS");
-    let hash = "ab".repeat(32);
-    fs::write(&sums, format!("{hash}  vvault-{VERSION}-x86_64.msi\n")).unwrap();
-    let filled = dir.0.join("filled");
+/// The script runs in Windows PowerShell.
+#[cfg(windows)]
+mod rt_15 {
+    use super::*;
+    use std::path::Path;
+    use std::process::Command;
 
-    let powershell = Path::new(&std::env::var_os("SystemRoot").unwrap())
-        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let out = Command::new(powershell)
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(repo.join("scripts").join("winget-manifest.ps1"))
-        .arg("-Sha256Sums")
-        .arg(&sums)
-        .arg("-OutDir")
-        .arg(&filled)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "RT-15: the script cannot fill the manifests for {VERSION}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    #[test]
+    fn rt_15_winget_manifests_name_the_release_they_are_filled_from() {
+        const VERSION: &str = "9.8.7";
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let dir = TempPath::new("rt15");
+        fs::create_dir_all(&dir.0).unwrap();
+        let sums = dir.0.join("SHA256SUMS");
+        let hash = "ab".repeat(32);
+        fs::write(&sums, format!("{hash}  vvault-{VERSION}-x86_64.msi\n")).unwrap();
+        let filled = dir.0.join("filled");
 
-    let mut manifests = 0;
-    for entry in fs::read_dir(&filled).unwrap() {
-        let text = fs::read_to_string(entry.unwrap().path()).unwrap();
+        let powershell = Path::new(&std::env::var_os("SystemRoot").unwrap())
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        let out = Command::new(powershell)
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(repo.join("scripts").join("winget-manifest.ps1"))
+            .arg("-Sha256Sums")
+            .arg(&sums)
+            .arg("-OutDir")
+            .arg(&filled)
+            .output()
+            .unwrap();
         assert!(
-            text.contains(&format!("PackageVersion: {VERSION}")),
-            "RT-15: a filled manifest names another version:\n{text}"
+            out.status.success(),
+            "RT-15: the script cannot fill the manifests for {VERSION}: {}",
+            String::from_utf8_lossy(&out.stderr)
         );
-        if text.contains("InstallerUrl:") {
-            assert!(text.contains(&format!("/v{VERSION}/vvault-{VERSION}-x86_64.msi")));
-            assert!(text.contains(&hash.to_uppercase()));
+
+        let mut manifests = 0;
+        for entry in fs::read_dir(&filled).unwrap() {
+            let text = fs::read_to_string(entry.unwrap().path()).unwrap();
+            assert!(
+                text.contains(&format!("PackageVersion: {VERSION}")),
+                "RT-15: a filled manifest names another version:\n{text}"
+            );
+            if text.contains("InstallerUrl:") {
+                assert!(text.contains(&format!("/v{VERSION}/vvault-{VERSION}-x86_64.msi")));
+                assert!(text.contains(&hash.to_uppercase()));
+            }
+            manifests += 1;
         }
-        manifests += 1;
+        assert_eq!(manifests, 3);
     }
-    assert_eq!(manifests, 3);
 }
 
 /// Re-check of the RT-12 fix. A full list drops its oldest connection, so an account that keeps opening new ones pushes

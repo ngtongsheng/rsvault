@@ -20,6 +20,12 @@ const CREATE_ARGS: &[&str] = &[
     "--json",
 ];
 
+/// What `status` puts after the mount folder.
+#[cfg(windows)]
+const FOLDER_END: &str = "\\";
+#[cfg(not(windows))]
+const FOLDER_END: &str = "";
+
 struct TempEnv {
     dir: PathBuf,
 }
@@ -38,6 +44,7 @@ impl TempEnv {
             .args(args)
             .env("APPDATA", &self.dir)
             .env("USERPROFILE", &self.dir)
+            .env("HOME", &self.dir)
             .stdin(Stdio::null());
         command
     }
@@ -141,7 +148,10 @@ fn create_status_and_delete_lifecycle() {
     assert_eq!(vault["file"], file.display().to_string());
     assert_eq!(
         vault["mount"],
-        format!("{}\\", env.dir.join("vvault").join(NAME).display())
+        format!(
+            "{}{FOLDER_END}",
+            env.dir.join("vvault").join(NAME).display()
+        )
     );
     assert!(vault.get("state").is_some());
     assert!(vault.get("free_bytes").is_some());
@@ -341,4 +351,20 @@ fn missing_name_with_closed_stdin_is_input_needed() {
         let message = assert_error_json(&output, 7, "input_needed");
         assert!(message.contains("vault name"), "{message}");
     }
+}
+
+/// Turning a vault on needs the installed service on Windows and does not exist on a Mac yet.
+#[cfg(target_os = "macos")]
+#[test]
+fn on_says_that_it_is_not_available_yet_on_a_mac() {
+    let env = TempEnv::new("mac-on");
+    drop(json_stdout(&env.create()));
+    let on = env.run_with_stdin(
+        &["on", NAME, "--password-stdin", "--json"],
+        &format!("{PASSWORD}\n"),
+    );
+    let message = assert_error_json(&on, 1, "other");
+    assert!(message.contains("not available yet"), "{message}");
+    let status = json_stdout(&env.run(&["status", "--json"]));
+    assert_eq!(status["vaults"][0]["state"], "off");
 }

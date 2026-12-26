@@ -21,11 +21,12 @@ use std::time::Duration;
 use interprocess::os::windows::named_pipe::{PipeListener, PipeListenerOptions, pipe_mode};
 use windows_services::{Command as ServiceCommand, Service};
 
+use crate::ops::{OnVault, WARNING_MARK};
 use crate::registry::Registry;
 use crate::vault;
 use crate::windows::attachments::{Attachments, InUse};
 use crate::windows::client_account;
-use crate::windows::ipc::{self, Client, OnVault, Request, Response};
+use crate::windows::ipc::{self, Client, Request, Response};
 use crate::windows::mount::{self, MountPoint};
 use crate::windows::mounted_vaults::{self, MountedVaults, VaultKey};
 use crate::windows::portal_list::PortalList;
@@ -43,8 +44,6 @@ pub const MARKER: &str = "allowed-user";
 const PRIVATE_FOLDER: &str = "service";
 const ACCEPT_RETRY: Duration = Duration::from_secs(1);
 const FILE_SHARE_READ: u32 = 0x0000_0001;
-/// Separates a warning from the rest of an `on` reply; `ops` splits the reply here.
-pub const WARNING_MARK: &str = "\nwarning: ";
 
 /// The service's pid while it runs; `None` if it is not installed or not running.
 pub fn service_pid() -> io::Result<Option<u32>> {

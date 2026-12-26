@@ -8,9 +8,10 @@ use zeroize::Zeroizing;
 
 use super::default_folder;
 use crate::block::BLOCK_SIZE;
-use crate::registry::{self, Registry, VaultEntry};
+use crate::mount_folder;
+use crate::platform;
+use crate::registry::{Registry, VaultEntry};
 use crate::vault::{self, Fill, KdfParams};
-use crate::windows::mount;
 use crate::{Error, ErrorKind};
 
 /// The longest password of a new vault, in bytes. JSON escapes a byte to at most six, so even the worst one leaves
@@ -77,7 +78,7 @@ pub fn check_create(new: NewVault) -> Result<CreatePlan, Error> {
         name,
         drive,
     };
-    let registry_dir = registry::app_dir()?;
+    let registry_dir = platform::app_dir()?;
     Registry::load_from(&registry_dir)?.add(entry.clone())?;
     if entry.file.exists() {
         return Err(Error::new(
@@ -85,7 +86,7 @@ pub fn check_create(new: NewVault) -> Result<CreatePlan, Error> {
             format!("{} already exists", entry.file.display()),
         ));
     }
-    mount::check_absent_or_empty_folder(&entry.mount)?;
+    mount_folder::check_absent_or_empty_folder(&entry.mount)?;
     Ok(CreatePlan {
         entry,
         size,

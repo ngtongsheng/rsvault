@@ -340,8 +340,9 @@ mod tests {
         let mut form = form(" My-Vault ", "8");
         let (new, password) = accepted(&mut form);
         assert_eq!((new.name.as_str(), new.size), ("my-vault", 8 << 20));
-        assert_eq!(new.file, Some(PathBuf::from(r"C:\vaults\my-vault.rsv")));
-        assert_eq!(new.mount, Some(PathBuf::from(r"C:\vaults\my-vault")));
+        let folder = PathBuf::from(r"C:\vaults");
+        assert_eq!(new.file, Some(folder.join("my-vault.rsv")));
+        assert_eq!(new.mount, Some(folder.join("my-vault")));
         assert_eq!(new.drive, None);
         assert_eq!(password.as_str(), "dummy");
         assert!(form.password.is_empty() && form.repeat.is_empty());

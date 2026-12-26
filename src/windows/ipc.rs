@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use widestring::U16CString;
 use zeroize::Zeroizing;
 
+use crate::ops::OnVault;
 use crate::registry;
 use crate::windows::service;
 use crate::{Error, ErrorKind};
@@ -118,13 +119,6 @@ pub enum Response {
     },
     /// The vaults that are on, each with the free bytes on its volume if known.
     Status(Vec<OnVault>),
-}
-
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OnVault {
-    pub name: String,
-    pub free_bytes: Option<u64>,
 }
 
 fn invalid(why: impl Into<String>) -> io::Error {

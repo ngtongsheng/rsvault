@@ -1,4 +1,5 @@
-//! Named vaults in `%APPDATA%\vvault\vaults.toml`: name, vault file, mount folder, optional drive letter.
+//! Named vaults: name, vault file, mount folder, optional drive letter. Kept in `%APPDATA%\vvault\vaults.toml`, on a
+//! Mac in `~/Library/Application Support/vvault/vaults.toml`.
 //! Paths only; no secrets ever go in this file.
 
 use std::collections::HashSet;
@@ -8,6 +9,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::platform;
 
 const MAX_NAME_LEN: usize = 32;
 
@@ -60,13 +63,6 @@ impl From<io::Error> for RegistryError {
     }
 }
 
-/// `%APPDATA%\vvault`: the registry and per-vault run files live here.
-pub fn app_dir() -> io::Result<PathBuf> {
-    std::env::var_os("APPDATA")
-        .map(|dir| PathBuf::from(dir).join("vvault"))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "APPDATA is not set"))
-}
-
 fn registry_path(dir: &Path) -> PathBuf {
     dir.join("vaults.toml")
 }
@@ -102,7 +98,7 @@ fn require_absolute(name: &str, what: &str, path: &Path) -> Result<(), RegistryE
 impl Registry {
     /// Loads the current user's registry; a missing file is an empty registry.
     pub fn load() -> Result<Self, RegistryError> {
-        Self::load_from(&app_dir()?)
+        Self::load_from(&platform::app_dir()?)
     }
 
     /// Loads the registry kept in `dir`; the service uses the installing user's app dir.
@@ -222,17 +218,28 @@ mount = 'C:\Temp\photos'
 drive = "R"
 "#;
 
+    /// Test paths are written for Windows. Elsewhere `C:\a` becomes `/a`, so that it is absolute there too.
+    #[cfg(windows)]
+    fn local(text: &str) -> String {
+        text.to_owned()
+    }
+
+    #[cfg(not(windows))]
+    fn local(text: &str) -> String {
+        text.replace("C:", "").replace("c:", "").replace('\\', "/")
+    }
+
     fn entry(name: &str) -> VaultEntry {
         VaultEntry {
             name: name.into(),
-            file: format!(r"C:\Temp\{name}.rsv").into(),
-            mount: format!(r"C:\Temp\{name}").into(),
+            file: local(&format!(r"C:\Temp\{name}.rsv")).into(),
+            mount: local(&format!(r"C:\Temp\{name}")).into(),
             drive: None,
         }
     }
 
     fn invalid(text: &str) -> String {
-        match Registry::parse(text) {
+        match Registry::parse(&local(text)) {
             Err(RegistryError::Invalid(why)) => why,
             other => panic!("expected Invalid, got {other:?}"),
         }
@@ -240,12 +247,12 @@ drive = "R"
 
     #[test]
     fn parses_entries_with_optional_drive() {
-        let registry = Registry::parse(TWO_VAULTS).unwrap();
+        let registry = Registry::parse(&local(TWO_VAULTS)).unwrap();
         assert_eq!(registry.vaults.len(), 2);
         assert_eq!(registry.get("spike").unwrap().drive, None);
         let photos = registry.get("photos-2").unwrap();
         assert_eq!(photos.drive, Some('R'));
-        assert_eq!(photos.file, PathBuf::from(r"C:\Temp\photos.rsv"));
+        assert_eq!(photos.file, PathBuf::from(local(r"C:\Temp\photos.rsv")));
         assert!(registry.get("missing").is_err());
     }
 
@@ -306,12 +313,12 @@ drive = "R"
         registry.add(entry("a")).unwrap();
         assert!(registry.add(entry("a")).is_err());
         let same_file = VaultEntry {
-            file: r"c:\temp\A.RSV".into(),
+            file: local(r"c:\temp\A.RSV").into(),
             ..entry("b")
         };
         assert!(registry.add(same_file).is_err());
         let same_mount = VaultEntry {
-            mount: r"C:\TEMP\a".into(),
+            mount: local(r"C:\TEMP\a").into(),
             ..entry("c")
         };
         assert!(registry.add(same_mount).is_err());
@@ -347,7 +354,7 @@ drive = "R"
         let text =
             "[[vault]]\nname = \"a\"\nfile = 'C:\\a.rsv'\nmount = 'C:\\a'\npassword = \"x\"\n";
         assert!(matches!(
-            Registry::parse(text),
+            Registry::parse(&local(text)),
             Err(RegistryError::Parse(_))
         ));
     }

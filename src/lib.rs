@@ -4,13 +4,22 @@
 pub mod block;
 mod error;
 pub mod iscsi;
+#[cfg(target_os = "macos")]
+mod mac;
+mod mount_folder;
 pub mod ops;
 mod registry;
 pub mod ui;
 pub mod vault;
+#[cfg(windows)]
 mod windows;
 
 pub use error::{Error, ErrorKind};
-pub use registry::VaultEntry;
 /// The service process the SCM starts.
-pub use windows::service::run as run_service;
+pub use platform::run_service;
+pub use registry::VaultEntry;
+
+#[cfg(target_os = "macos")]
+use mac::platform;
+#[cfg(windows)]
+use windows::platform;

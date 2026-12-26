@@ -1,7 +1,7 @@
 //! Drive letters a new vault can take.
 
-use std::fs;
-use std::io;
+#[cfg(windows)]
+use std::{fs, io};
 
 const PREFERRED: char = 'R';
 
@@ -19,7 +19,14 @@ pub fn preselect(free: &[char]) -> Option<char> {
         .or_else(|| free.first().copied())
 }
 
+/// A Mac has no drive letters to give away.
+#[cfg(not(windows))]
+pub fn is_present(_letter: char) -> bool {
+    true
+}
+
 /// True when Windows has a drive at `letter`. An empty card reader answers "not ready", which still counts.
+#[cfg(windows)]
 pub fn is_present(letter: char) -> bool {
     !matches!(
         fs::metadata(format!("{letter}:\\")),
