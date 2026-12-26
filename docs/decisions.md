@@ -56,6 +56,10 @@ a vault is not carried across OSes ("Mac opens a Mac-formatted vault only"). Mod
   trusted-code surface than Windows' built-in iSCSI. Recorded, not a blocker.
 Only Windows is built. Mount stays behind `BlockDevice`, with no coupling between crypto and mount.
 Superseded in part: there is no `install` command that detects the machine; the Windows service comes from the MSI.
+Superseded in part by "2026-12-26 · shared vaults: verdict and design": a shared vault is carried between Windows and
+macOS, so "a Mac opens a Mac-formatted vault only" and "OS-scoped by design" hold for NTFS vaults alone. The Mac adapter
+is not macFUSE, APFS and a LaunchDaemon, but the built-in NFS client, exFAT and no service. The shared crypto core and
+the clean refusal of an NTFS vault stay.
 
 ## 2026-12-16 · master and XTS keys page-locked with `region` 4.0.2
 `region::lock(ptr, len)` is safe and returns a `LockGuard` that calls `VirtualUnlock` on drop; the lock rounds to page
@@ -191,3 +195,94 @@ Entries above keep the old name, as written at the time.
   a compatibility layer.
 - The MSI keeps its `UpgradeCode`, so installing vvault removes rsvault in one run with one admin prompt; components
   whose install path changes get new GUIDs. Rejected: a separate uninstall.
+
+## 2026-12-26 · shared vaults: verdict and design
+Shared vaults: yes
+
+This allows building them. The release still waits for the checks under "Conditions". Evidence and limits:
+`spikes/shared-vault/`, in `windows/privacy-result.md`, `windows/read-back-result.md` and `mac/real-mac-result.md`
+(macOS 27.2.1, Apple M1).
+
+**The bar.** Another ordinary account must not read or change the content of files in a vault that is on. Names in the
+first folder, sizes, the volume's label and a forced close are limits that the docs must state, not a no. "Private" may
+therefore be claimed for content, never for names. Administrators, root and programs running as the owner are outside
+the bar.
+
+**Design**
+- Filesystem: exFAT in an MBR partition, as both systems read and write it without an extra driver. It has no journal
+  and no permissions of its own, so each system closes the way to the volume. NTFS stays the default on Windows and
+  opens only there.
+- Windows, who gets in: the owner, SYSTEM and Administrators. The service marks the volume portable and has Windows put
+  an access list on the volume device when it starts. The partition's first sector reads as zeros until that list has
+  been read back.
+- Mac, who gets in: the owner, and root with the services of macOS. The vault is served as one image file by our process
+  to the built-in NFS client over a private socket and attached with `diskutil image attach --noMount`. A small C
+  helper, the guard, has Disk Arbitration mount it with `nobrowse,nodev,nosuid,sync` in a folder whose parent is 0700,
+  and refuses all other requests. File content reads as zeros until the volume is at that folder and nowhere else and
+  the boot regions are hidden.
+- No service on the Mac: nothing needs root. One process per vault that is on, as the user, holds the keys.
+- macOS 27 or later on Apple silicon. The steps and their order: "What the Mac version has to do" in the spike's README.
+
+**Evidence**
+- Mac: no content byte came out of a protected vault in any run. The same attacker read content from a plain one through
+  the folder, nodes, image, socket and mounts. Some attacks were never seen to work on a plain vault either and prove
+  nothing; the result file marks them. The attacker ran inside the owner's session with the terminal's Full Disk Access,
+  so stronger than a second login.
+- Mac, damage: erasing the volume, erasing the disk and zeroing it left every file intact, also after a forced unmount
+  for the first.
+- Windows: with the method, every path, node and older handle was refused, and 150 attach races gave no file. A plain
+  attach was read in all 15. This was on a **virtual disk**, not on iSCSI.
+- Exchange: Windows read back what macOS 26 wrote with all hashes right and a clean `chkdsk`. macOS 27 read Windows'
+  files likewise.
+
+**Limits**
+- Names, sizes and dates in the first folder of a Mac vault can show for a moment while it opens under attack: 5 of 130
+  "steal" and 2 of 80 "swarm" rounds, over several versions of the code. Names in deeper folders are held back like
+  content, by design and unit test.
+- Always visible on the Mac: label, mount folder, path of the server's folder, size and space used. On Windows: that the
+  disk exists, and its size.
+- Someone at the Mac's screen can close a vault by force, make openings fail or slow (21 s once), and rename the volume.
+  A rename changes the label in the vault. That it leaves the files alone follows from how exFAT stores a label; the
+  script's result for "rename" does not show the comparison of the files separately.
+- After a crash of the Mac server, that a mount would show only zeros is **inferred**. On the last version, after a
+  restart of the Mac, the attacker got no mount in 60 kills, so there was none to look into. Earlier versions gave a few
+  mounts in kill races: names, never content; the one that was traced came before the kill. The plain vault is no
+  comparison, as its mounts came before the kill or at a time not known. What was seen: no node opened, and the boot
+  region reading as zeros after a kill.
+- While a Mac vault is on, `hdiutil attach` of an unrelated image fails. It costs comfort, not privacy.
+- Both ways rest on undocumented behaviour. A new macOS or a large Windows update has to be tested again, and what
+  cannot be confirmed fails closed.
+
+**Not tested**
+- Mac: a real second login by fast user switching, `ssh` on macOS 27, sleep, logout, power loss, a disk over 32 MiB, two
+  vaults on at once.
+- Mac: an attacker who **writes** into the mount it gets for a moment while a vault opens. The race program only read.
+  The server holds such a write for up to 5 s until the owner has the volume; whether one can survive the change of
+  mounts is not known.
+- Mac: an **erase right after a forced unmount**. The server takes late writes for 1 s, and for up to 60 s while the
+  volume is marked as in use, except to the boot regions. The erase after a forced unmount that was tried left the files
+  intact, but came later.
+- Mac: the races after the last change to the spike, which touched only the clean-up of `off`. The single attacks were
+  run again.
+- Windows: iSCSI, reconnects, sleep, a crash of the service with a shared vault on, and indexing or backup by services
+  that read as SYSTEM.
+- Windows showing the times of files written on a Mac that is not in UTC.
+
+**Conditions.** Not proven is not shipped, so before the release:
+- the attacks and races pass on the product's own code on the Mac, with the write and the early erase added;
+- the attack table, the race and a reconnect pass over iSCSI on a real Windows PC. Until then nothing says that a shared
+  vault is private on Windows.
+
+If either lets content be read or changed, shared vaults do not ship.
+
+Rejected:
+- An access list alone on Windows: paths on the volume do not check it.
+- `mount_exfat` on macOS 27: it needs a kernel extension a normal user cannot load. `mount -F -t exfat`: not supported
+  for exFAT.
+- `DADiskClaim`: the other account could still mount the disk.
+- macFUSE: a third-party kernel extension. FSKit of our own: needs an Apple entitlement. A LaunchDaemon: nothing needs
+  root.
+- APFS: Windows cannot read it. UDF, and NTFS with a reader of our own on the Mac: not assessed, as exFAT works.
+- Hiding the first folder's names until the owner has the volume: macOS keeps what it read, and the owner saw an empty
+  folder.
+- macOS 26 and older: another mount method with its own attacks to repeat.

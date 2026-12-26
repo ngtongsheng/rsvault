@@ -270,7 +270,7 @@ hosted numbers are those of `mount-result.md` (Apple silicon, macOS 27.0.1), whi
 work and socket folders stayed. Cause: the guard now unmounts the server's folder itself, at the same time as `off`. `off`
 in `src/mac.rs` now tries again until the mount is gone. After that: one full run, exit code 0, and two runs without the
 kill sections (a copy of the script outside the repository, to save kills), both exit code 0. So the fix has run through the
-five kills of one full run only. The privacy attacks were not run again; the change is in the cleanup after a dead server.
+five kills of one full run only. Afterwards `attacks protected` was run again (exit code 0, 0 unexpected), the races were not; the change is in the cleanup after a dead server.
 
 | Check | Hosted machine | This Mac |
 |---|---|---|
