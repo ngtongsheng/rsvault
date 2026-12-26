@@ -2,6 +2,8 @@
 param([Parameter(Mandatory)][string]$Msi, [Parameter(Mandatory)][string]$Out)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+# In a UTF-8 console PowerShell would put a byte order mark before the password.
+[Console]::InputEncoding = New-Object Text.UTF8Encoding($false)
 $version = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
 "windows $($version.CurrentBuild).$($version.UBR) $($version.EditionID)"
 function Install([string]$Action) {
