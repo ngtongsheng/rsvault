@@ -1,155 +1,182 @@
-# Red-team review: Mac local accounts and prepared shared vaults
+# Red-team review: Mac accounts and prepared shared vaults
 
-An independent attacker review of what an ordinary second account, a stolen or copied file, or a prepared vault file
-can do to Vault on macOS, and to shared vaults on Windows (by reading). The reviewer did not build the program.
+What can an ordinary second account, or somebody who prepares or changes a vault file, do to Vault on a Mac and to
+shared vaults on Windows? The reviewer did not build the program. Out of reach by design: administrators, and programs
+that run as the owner.
 
-Scope and method follow the loop's attack task. Live work ran on Apple silicon against `Vault.app` from
-`scripts/build-mac.sh`, in a throwaway `HOME`, with 32 MiB `--quick` shared vaults and dummy passwords. The second
-account was driven only through `scripts/mac/attack-job.sh`. The scripts that reproduce each attack are in
-`scripts/mac/redteam/`; the prepared-file checks are in `tests/redteam_shared.rs`.
+Mac results come from attacks that ran: each has a script in `scripts/mac/redteam/`, on Apple silicon, with 32 MiB
+vaults, a throwaway `HOME` and a real second account. Exit code 0 means that the attack ran and was held off, 1 that it
+got through, 2 that nothing was shown. Windows was reviewed by reading only, as the reviewer had no Windows PC.
 
 ## Summary
 
-No high or critical finding. The core property held under every attack tried: a second account cannot read or write a
-vault that is on, cannot take its volume away or mount it a second time, and a killed server leaves nothing decrypted
-mounted. Prepared files with crafted headers never open silently, never make key derivation allocate or spin without
-bound, and a size that does not match the file is refused. Two low / informational notes are below.
+No attack that ran let the second account read or change files in a vault that was on. One finding is high, by reading
+only: a used vault whose first data sector reads as zeros is taken for a new one and formatted. Two are medium: a
+replaced vault file loses writes without a word, and an app in a folder that others can change can give the password
+away. The rest are ways to disturb the owner.
+
+| Id | Severity | Finding | Evidence |
+|---|---|---|---|
+| RM-04 | High | A damaged used vault is formatted | by reading |
+| RM-05 | Medium | Vault file replaced while on: writes are lost, `off` reports success | `12` |
+| RM-06 | Medium | App swapped after the check: a planted program gets the password | `14` |
+| RM-03 | Low | Force takes a vault off | `06`, `16` |
+| RM-07 | Low | Another account can write lines into the mount list that Vault trusts | `17`, `20` |
+| RM-08 | Low | Another account's mount guard keeps vaults off | `16` |
+| RM-09 | Low | A named pipe in place of a vault file hangs `status` and `on` | `11` |
+| RM-10 | Low | An account that can only read a vault file can keep it off | `10` |
+| RM-01 | Low | Vault files can be read by all (mode 0644) | seen |
+| RM-02 | Low | Windows: settings of the whole PC change while a vault opens | by reading |
+| RM-11 | Low | Windows: `NoAutoMount` stays set after a crash | by reading |
 
 ## Findings
 
-### RM-01 · Low / informational · Vault files are world-readable (mode 0644)
+### RM-04 · High · A damaged used vault is formatted
 
-- **Attack.** A vault file created by `create` is mode `0644`. Another local account that can reach the file's
-  directory can copy the encrypted blob.
-- **Evidence (shown).** `stat` on a freshly created `*.rsv` shows `-rw-r--r--`. Inside the default `~/vvault` (mode
-  `0700`) no other account can traverse to it, so this is moot there; it matters only if the owner stores a vault in a
-  directory other accounts can read.
-- **Impact.** None beyond the documented threat model: "a stolen or copied vault file cannot be read without the
-  password." The file is not writable by others (`0644`), so a second account cannot tamper with the ciphertext of a
-  vault that is on. Reading the blob is the "copied file" case, which the password and Argon2id already cover.
-- **How to fix (defence in depth).** Create vault files `0600`. This changes nothing for the default location and
-  removes the blob from other accounts when the file sits in a shared directory. Low priority.
+- **Attack.** `is_blank(0)` in `src/vault/mod.rs` is true when the first data sector decrypts to zeros, and also when it
+  is zero in the file. The second is meant for a new sparse file, but a used vault looks the same once that one sector is
+  zero: after a bad copy, a sync that stopped halfway, a disk error, or a change by somebody who can write the file.
+- **What follows from the code.** On a Mac, `on` chooses `Work::Format`. The check before the commit looks only at the
+  *new* volume (empty, right label), so the new file tables and first folder are written over the old ones and `on`
+  reports success. Windows asks the same question in `server.rs` and then formats too.
+- **Evidence.** By reading only. The run was not permitted in the review's environment, so there is no script yet.
+- **Why high.** Damage to 512 bytes, which a partition table rebuild would repair, becomes the loss of all file names
+  and places, and nobody is asked.
+- **How to fix.** Decide by something that is authenticated or cannot vanish: a "formatted" mark in the header, or
+  require that the whole start of the data area (partition table, boot regions, first tables) is blank, and refuse
+  otherwise. Add a test with a used vault whose first sector is zero.
 
-### RM-02 · Low / informational · Windows · PC-wide hotplug registry values change during a volume restart (by reading)
+### RM-05 · Medium · Vault file replaced while on
 
-- **Attack.** `src/windows/new_volume_list.rs` sets the machine-wide `HKLM\...\Control\Storage\HotplugSecurityDescriptor`
-  and `HotplugSecureOpen` to the vault's values while the vault's volume goes offline and online, then restores the
-  previous values. During that window any other portable volume that happens to start would receive the vault's access
-  list (which names the vault owner's SID), not Windows' default.
-- **Evidence (by reading only).** The change is bracketed by `save` / `put_back`; the saved state lives in a folder only
-  SYSTEM and Administrators can write, and `put_back` runs on the next service start after a crash. The window is short
-  and the values are PC-wide by Windows' design (there is no per-volume setting for this on the affected builds).
-- **Impact.** A transient, self-healing effect on an unrelated removable volume's ACL; not a path for another account
-  to read a vault. Inherent to the only documented mechanism that makes Windows enforce a list for exFAT paths.
-- **How to fix.** None cleanly available without a different Windows mechanism; accept and document. Low priority.
+- **Attack.** The vault file is in a folder that the other account can write. While the vault is on, that account puts
+  an older copy in its place.
+- **Evidence.** `12-shared-swap.sh`: the server goes on writing to the file that is no longer in the folder. `off`
+  answers `ok`, and the next `on` shows the old state. The new files are gone.
+- **Limits.** Not possible in `~/vvault`, nor for a file directly in a folder with the sticky bit. A sync program that
+  replaces the file would do the same by accident.
+- **How to fix.** At `off`, and now and then while on, compare device and inode of the path with the open file. If they
+  differ, say so and keep the open file under another name. Warn at `create` and `add` about a folder others can write.
 
-## What held
+### RM-06 · Medium · App swapped after the check
 
-### Mac, second account (step 1)
+- **Attack.** The app belongs to the owner and is closed, but the folder that holds it can be written by others.
+  `helper.rs` checks the program and its folder, not the folders above. The other account swaps the whole app between the
+  start of the command and the start of the server.
+- **Evidence.** `14-swapped-app.sh`: within 42 tries a planted `vvault serve` ran as the owner and got the request and
+  the password. Such an account can also replace the app before it is started, so the gap adds little; the check promises
+  more than it holds.
+- **How to fix.** Walk the folders above, as `private_folder::check` does for a mount folder, and refuse with the same
+  words before the password is asked for.
 
-- **Files, work folders.** The run folder lives under `~/Library/Application Support/vvault/on.noindex/<vault>.<pid>-<nanos>/`,
-  created `0700`; the vault-file directory and mount-folder parent are `0700`. The second account (`attack-job.sh`,
-  uid 600) gets "Permission denied" listing any of them, even with the terminal's Full Disk Access — TCC does not
-  override POSIX directory-execute permission. `scripts/mac/redteam/01-second-account-read.sh`.
-- **Device nodes.** `/dev/disk*`, `/dev/rdisk*` for the attached image are `brw-------` / `crw-------`, owner only;
-  `dd` from the second account is refused. `opening.rs` checks each node with `only_ours` before mounting. Shown in 01.
-- **Image, socket.** The decrypted disk is served as one file over a loopback NFS server whose socket sits in a
-  `fuser-<rand>` directory at mode `0700` under the owner's per-user `TMPDIR` (`fuser` crate `socket_dir.rs`). The
-  second account cannot reach the directory. Even if it could, `DiskFs::refuses` rejects any request from a uid that is
-  not the owner and is >= 500. Shown in 01 (socket dir `0700`, read refused).
-- **Mount races, the helper.** The mount guard (`mount-guard.c`) registers with Disk Arbitration and refuses every
-  mount and unmount of the vault's disk but the single mount it makes itself. From the second account,
-  `diskutil unmount` is refused with a dissenter ("The vault is open"); `diskutil mount` is a no-op because the volume
-  is already mounted, and the mount table keeps exactly one mount at the owner's folder.
-  `scripts/mac/redteam/02-mount-guard.sh`.
-- **The helper and its input, planted helper/app folder.** `helper.rs` runs a neighbouring program only if it and its
-  folder belong to the owner or root, are not group/other-writable, have no access-list entry that lets others change
-  them, and the path is not a symlink. The password is handed to the server over a pipe (stdin), never on a command
-  line.
-- **Replaced folders and links in every path.** `private_folder::check` canonicalises the mount folder and walks every
-  ancestor, refusing one that other accounts can write (without the sticky bit), one on a `noowners` volume, or one with
-  an access-list entry that lets others replace a child. Turning a vault on from a world-writable `HOME` is refused:
-  "can be replaced by other accounts ... use a folder ... (chmod 700)". `scripts/mac/redteam/04-bad-mount-location.sh`.
-- **Crash and leftovers, sleep of the server.** Killing the server (SIGKILL) closes the guard's stdin; the guard
-  refuses further mounts, unmounts the NFS and detaches the disk by itself within a few seconds, leaving nothing
-  decrypted mounted. `status` then reports the vault off, `off` removes the leftover run folder, and the vault opens
-  again cleanly. `scripts/mac/redteam/03-crash-leftover.sh`. The server otherwise blocks waiting on volume/guard events;
-  a system sleep was not reproducible in this harness, but the same crash-recovery path cleans any dangling mount.
-- **Names in `ps`.** The server is started with only the argument `serve`; the request (name, file, folder) and the
-  password arrive over stdin. `ps` shows no secret — only `vvault serve` and the mount guard with the image path (which
-  contains no secret).
-- **Two accounts at the same time.** Each account has its own `HOME`, app directory and run folders, and the guard
-  matches disks by the unique run-folder name in the image path, so two owners' guards do not act on each other's disk
-  (by reading; each account's state is isolated by `0700` directories).
+### RM-03 · Low · Force takes a vault off
 
-### Both systems, prepared shared vault (step 2)
+- **Attack.** `diskutil unmount force` or `hdiutil detach -force` from the other account.
+- **Evidence.** `06-forced-unmount.sh`, `16-foreign-guard.sh`: the volume goes away. The other account gets no mount and
+  no read from it, files that were synced are there at the next `on`, and a late write does not land on the Mac's own
+  disk. In `07` it once made the first `on` of a new vault fail. What a program had not saved yet can be lost.
+- **How to fix.** macOS allows this for every disk, and the guard is not asked. Document it, and tell the owner that the
+  vault was taken off.
 
-- **Header codes.** `Header::decode` rejects an unknown magic, a version other than 2, a non-zero extra-factor code, and
-  an unknown or impossible guest-fs / adapter pair, each before any key derivation. Bytes 0..97 are AEAD associated
-  data, so a flip there (or in the wrapped key) reads as the shared "wrong password, or the vault header was modified".
-  `tests/redteam_shared.rs`.
-- **Sizes.** The file-length and data-size checks run after the tag verifies; a file grown or shrunk from what the
-  header claims is refused, and a file too short to hold a header is "not a vvault file". `inspect` reports the kind
-  without a password and rejects a size that does not fit the file. Shown in `tests/redteam_shared.rs` and in
-  `scripts/mac/redteam/05-prepared-file.sh` (a grown file is refused at `add`).
-- **Argon2id bounds.** A crafted memory cost far above the cap (≈4 TiB) is rejected by the bounds check before Argon2
-  runs, so a prepared header cannot make unlock allocate or spin without bound. Shown in `tests/redteam_shared.rs`
-  (returns promptly with "out of range").
-- **Single-header damage.** Flipping one header byte in the primary copy only still opens, from the byte-identical
-  backup at the end of the file, and the user is warned that the primary is damaged. This is the documented backup
-  behaviour; confirmed live in 05 ("warning: the primary vault header is damaged ...").
-- **A hostile exFAT inside.** Vault's own metadata reader (`exfat_metadata.rs`) is memory-safe Rust: cluster chains are
-  capped (`LONGEST_CHAIN`), cluster and heap bounds are checked against the disk (`fits`), and every read is bounds-
-  checked, so a crafted volume yields an `InvalidData` error, not a crash or a hang. The actual exFAT format, repair
-  (`fsck_exfat`) and mount are performed by Apple's FSKit exFAT implementation (the live mount shows `fskit`); a
-  memory-safety bug there would be macOS's, not Vault's, and is out of this program's reach. (By reading, plus the
-  bounded behaviour exercised indirectly by the unit tests in `exfat_metadata.rs`.)
-- **A disk that looks unformatted but is not — would it be formatted?** Yes, and that is the safe outcome. `never_formatted`
-  is `is_blank(0)`: true only when the first data sector is zero on disk or decrypts to zero. A brand-new vault is
-  formatted on first `on`; a vault that has been used keeps a non-zero partition table (ending `55 AA`) at sector 0, so
-  `is_blank(0)` is false and it is never reformatted — no owner data is destroyed. A volume planted inside a would-be-new
-  vault is overwritten by a fresh format, not trusted. `scripts/mac/redteam/05-prepared-file.sh`.
-- **A file changed while on.** AES-256-XTS has no integrity (documented), so write access to the vault file allows
-  undetected rollback or scrambling of sectors. On a Mac the file is `0600`-or-`0644` inside a `0700` directory, so a
-  second account cannot write it; the server also holds an exclusive `flock` while the vault is on. The remaining case
-  (a shared vault on storage the owner deliberately makes writable to others) is the documented XTS limitation.
+### RM-07 · Low · Lines of others in the mount list
 
-### Windows, by reading (step 3)
+- **Attack.** Vault reads the text that `mount` prints. The other account mounts an image of its own at a folder whose
+  name holds ` on <folder> (` or line breaks, and so writes a line of its choice.
+- **Evidence.** `17-mount-names.sh`: `off` takes 20 s in place of 0. `20-forged-mount-line.sh`: the check that refuses a
+  mount folder on a disk that ignores owners is passed, and the vault turns on there. The other account was still
+  refused on the test disk, as macOS gave its folders to the owner who had mounted it. A disk that gives them to
+  everybody was not at hand; there the volume would be open.
+- **Also, by reading.** `clean_up` waits for the same text, so a lasting line for a leftover folder makes it fail.
+- **How to fix.** Ask with `getmntinfo` or `statfs`, which give fields, not text.
 
-- **The closed-volume path.** `closed_volume.rs` closes the exFAT volume to all but the owner (a confirmed SID), SYSTEM
-  and Administrators, and — because exFAT keeps no ACL and some Windows builds ignore the hotplug list — it *proves* the
-  list is enforced by probing a path open before it reveals the filesystem (`hidden_volume` keeps it hidden until both
-  the probe and the exact list check pass), and fails closed otherwise. `device_list::is_closed` accepts only the exact
-  protected DACL (owner `0x1301bf`, SYSTEM and Administrators `FA`, no Everyone / RC, no inherited or deny ACE); the unit
-  tests reject many near-miss lists.
-- **The registry value.** See RM-02. The hotplug values are set only for the restart and restored afterwards, crash-safe
-  through a SYSTEM/Administrators-only saved file; `automount.rs` likewise restores `NoAutoMount` on drop.
-- **The reconnect.** `client_account.rs` does not trust the client's claimed process-owner SID (a PID can be reused); it
-  proves the client holds the account by creating a named pipe only that SID may open and opening it while impersonating
-  the client. SIDs are validated (`ipc::validate_sid`) before use in any descriptor, and the IPC endpoint itself has a
-  protected DACL. A reconnecting initiator reaches the loopback target that is protected by a one-time CHAP secret
-  (README / `iscsi`).
+### RM-08 · Low · Another account's mount guard
 
-## Step coverage
+- **Attack.** `vvault-mount-guard` finds its disk by the end of the image path. Run by the other account with
+  `disk.img`, it takes every vault of the Mac for its own.
+- **Evidence.** `16-foreign-guard.sh`: it refuses the owner's mount, so `on` fails for as long as it runs. Any program
+  can refuse mounts in this way through Disk Arbitration; Vault's own helper only makes it easy.
+- **How to fix.** The refusal cannot be prevented. Let the error name who refused, and have the guard take only a full
+  path in a folder of its own account.
 
-Step 1 (Mac, second account): files — held (01); device nodes — held (01); image — held (01); socket — held (01);
-mount races — held (02); the helper and its input — held (by reading, helper.rs; password over stdin); work folders —
-held (0700, 01); crash and leftovers — held (03); sleep of the server — not reproduced in this harness, recovery path
-shown by 03; names in `ps` — held (shown, only `serve` in argv); replaced folders and links in every path — held (04,
-by reading `private_folder::check`); a planted helper or app folder — held (by reading helper.rs); two accounts with
-Vault at the same time — held (by reading, per-account `0700` isolation).
+### RM-09 · Low · A named pipe in place of a vault file
 
-Step 2 (both systems, prepared shared vault): header codes — held (`redteam_shared.rs`); sizes — held
-(`redteam_shared.rs`, 05); a hostile exFAT inside — Vault's parser safe (by reading / unit tests), the FS driver is
-Apple's FSKit (out of reach); a disk that looks unformatted but is not — would be formatted, safe (05); a file changed
-while on — not reachable by a second account on a Mac (perms + flock), otherwise the documented XTS limitation.
+- **Evidence.** `11-shared-pipe.sh`: in a folder that others can write, `status` and `on` wait without end.
+- **How to fix.** Open with `O_NONBLOCK` and refuse anything that is not a regular file, before reading.
 
-Step 3 (Windows, by reading): the closed-volume path — held, fails closed; the registry value — restored, see RM-02;
-the reconnect — held (confirmed-account + CHAP).
+### RM-10 · Low · A lock by a reader
 
-## Reproducing
+- **Evidence.** `10-shared-lock.sh`: a shared `flock` by an account that may only read the file makes `on` fail with
+  "already on under another name". The lock works between programs that ask for it; it does not stop writes by others.
+- **How to fix.** RM-01 removes it for most files. The message should not claim to know the reason.
 
-Build once: `bash scripts/build-mac.sh`. Start the job runner once (needs the person at this Mac):
-`sudo /bin/bash scripts/mac/attack-account.sh`. Then run any of `scripts/mac/redteam/0*.sh`. The prepared-file checks
-run with `cargo test --test redteam_shared` on any platform. Scripts 01 and 02 need the job runner; 03 kills the server
-once. Each script uses a throwaway `HOME` and leaves nothing mounted.
+### RM-01 · Low · Vault files can be read by all
+
+New vault files have mode 0644. In `~/vvault` (0700) nobody gets to them. Elsewhere others can copy the encrypted file,
+which the password still protects, and use RM-10. **Fix:** create them with 0600.
+
+### RM-02 · Low · Windows: settings of the whole PC (by reading)
+
+While a vault's volume restarts, `HotplugSecurityDescriptor` and `HotplugSecureOpen` hold the vault's list. Another
+portable disk plugged in at that moment gets that list: its user is shut out until it is plugged in again, and the
+vault's owner may open it. If the service ends in between, this lasts until the service starts again. `put_back` stops at
+the first value it cannot write, which leaves the others changed and every vault off. **Fix:** put back each value on
+its own, the two for the whole PC first, and set the service to restart after a crash.
+
+### RM-11 · Low · Windows: `NoAutoMount` after a crash (by reading)
+
+`automount.rs` puts the setting back only in `Drop`. After a crash the PC gives new disks no drive letter, and the next
+run takes that for the earlier setting. **Fix:** keep it in the saved file of RM-02.
+
+## What held on a Mac
+
+- **Reading a vault that is on** (`01`): files, device nodes, image, run folder and socket were refused. The same reads
+  worked on an open folder and an ordinary image. The volume's name and folder can be seen by all in the mount list.
+- **Unmount and mount without force** (`02`): refused; an ordinary image was unmounted.
+- **While a vault opens** (`07`): the other account asked for mounts and forced unmounts and opened the device nodes in
+  a tight loop, over openings of used and of new vaults. No node, name or content was reached; an ordinary image was.
+- **Erase** (`08`): an ordinary image was erased, the vault kept its files.
+- **Crash** (`03`): after a kill of the server the disk was gone in about 5 s and the vault turned on again.
+- **Mount folders** (`04`, `09`): folders that others can write or replace are refused, also when they appear only
+  after `create`.
+- **Vault file swapped before and while it opens** (`12`): a link to a private file and garbage were refused, and
+  the private file stayed as it was. In a loop of swaps, `on` opened the right vault or refused.
+- **Planted helper and app** (`13`): a folder or guard that others can write, an access list, a link, a missing guard
+  and an app of the other account were refused; a guard planted next to a link to the app was not used.
+- **Two accounts at once** (`15`): both turned vaults of the same name on and off, with no failure on either side.
+- **Hostile disks** (`18`): 23 disks with wrong partition tables, sizes and offsets, chains that loop or leave the disk,
+  and odd labels and names. Each opened or was refused in under 30 s, a refused file stayed the same, nothing was left.
+  macOS shows `..` and `/` in names with other characters.
+- **Input of the server and the guard** (`19`): broken, short and endless requests are refused. A password size of some
+  EiB ends the server; only the owner's own programs can send it. The guard showed no memory error.
+- **Names in `ps`**: only `vvault serve`, and the guard with the path of the image. Request and password go through a pipe.
+- **Prepared headers** (`05`, `tests/redteam_shared.rs`): unknown codes, large key costs and wrong sizes are refused. One
+  damaged header opens from the backup, with a warning.
+
+## Windows, by reading: is there a way in?
+
+None was found.
+
+- **Between the arrival of the volume and the check.** The volume's first sector reads as a marker until the list was
+  checked. Other sectors are not hidden, but only an administrator can read a fixed disk's volume raw, and the mark that
+  makes it portable is removed before each connection. Taking the disk offline ends handles that were opened before.
+- **A new connection.** Each login hides the volume again before the first request of it is answered, with a new marker,
+  and an old marker does not show it.
+- **A second portable disk.** See RM-02: it disturbs that disk and opens nothing in the vault.
+- **The saved settings.** The file is in a folder for SYSTEM and administrators, and is written in one step.
+- **A crash at each step.** The service itself serves the disk, so the disk ends with it. What stays is settings
+  (RM-02, RM-11).
+- **To look at.** `volume_key` lists the registry keys once, before it waits; a key that comes later is never seen, and
+  the vault stays off after 30 s.
+
+These rest on how Windows is said to treat such volumes, and need a run on a PC to be more than reading.
+
+## Not tried
+
+- The Mac going to sleep while a vault is on: it would have stopped the review's own session.
+- A used vault that looks new (RM-04): see there.
+- An external disk that gives its folders to everybody (RM-07): needs hardware.
+- Bugs in the exFAT driver and `fsck_exfat` of macOS, beyond the 23 disks.
+
+## Run it again
+
+`bash scripts/build-mac.sh`, then `sudo /bin/bash scripts/mac/attack-account.sh` in a terminal of its own, then any
+script in `scripts/mac/redteam/`. `03` kills the server of its own vault once. The scripts for open findings end with 1.
