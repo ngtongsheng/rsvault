@@ -35,7 +35,7 @@ function Sddl($path) { try { [IO.File]::GetAccessControl($path).Sddl } catch { "
 function Present($key) { try { $s = New-Object IO.FileStream("\\?\STORAGE#Volume#$key#{53f5630d-b6bf-11d0-94f2-00a0c91efb8b}", 'Open', 'Read', 'ReadWrite'); $s.Close(); 'opens' } catch { $_.Exception.GetBaseException().Message } }
 Say (whoami)
 Say "control: $((Get-Item $control).Property -join ',')"
-foreach ($key in (Get-ChildItem $enum).PSChildName) { Say "key $key : $(Present $key); values $((Get-Item -LiteralPath "$enum\$key").Property -join ',')" }
+
 $guid = Guid
 Say "paths: $((Partition).AccessPaths -join ' ')  offset $((Partition).Offset)"
 Say "device list by GUID path: $(Sddl $guid.TrimEnd('\'))"
@@ -48,24 +48,47 @@ Say 'READY-OPEN'
 while (-not (Test-Path C:\probe\go)) { Start-Sleep -Milliseconds 200 }
 $key = @((Get-ChildItem $enum).PSChildName | Where-Object { $_ -like ('*#{0:x16}' -f (Partition).Offset) -and (Present $_) -eq 'opens' })
 Say "our key(s): $($key -join ' ')"
-$sddl = 'O:BAG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1301bf;;;S-1-5-21-1-2-3-1001)'
-$d = New-Object Security.AccessControl.RawSecurityDescriptor $sddl
-$bytes = New-Object byte[] $d.BinaryLength
-$d.GetBinaryForm($bytes, 0)
-Say "descriptor: $([BitConverter]::ToString($bytes) -replace '-')"
-foreach ($round in 1..5) {
-    $clock = [Diagnostics.Stopwatch]::StartNew()
-    $key = @((Get-ChildItem $enum).PSChildName | Where-Object { $_ -like ('*#{0:x16}' -f 65536) -and (Present $_) -eq 'opens' })[0]
-    if ($round -gt 1) { New-ItemProperty -LiteralPath "$enum\$key" -Name DeviceCharacteristics -PropertyType DWord -Value 0 -Force | Out-Null; Set-Disk -Number $Disk -IsOffline $true; Set-Disk -Number $Disk -IsOffline $false; Say "round $round reopened: $(Sddl (Guid).TrimEnd('\'))" }
-    New-ItemProperty -LiteralPath "$enum\$key" -Name DeviceCharacteristics -PropertyType DWord -Value 0x40000 -Force | Out-Null
-    Set-Disk -Number $Disk -IsOffline $true
-    Say "round $round offline: value $((Get-ItemProperty -LiteralPath "$enum\$key").DeviceCharacteristics) $(Present $key)"
-    New-ItemProperty -LiteralPath $control -Name HotplugSecurityDescriptor -PropertyType Binary -Value $bytes -Force | Out-Null
-    Set-Disk -Number $Disk -IsOffline $false
-    foreach ($try in 1..50) { if (Guid) { break }; Start-Sleep -Milliseconds 100 }
-    Remove-ItemProperty -LiteralPath $control -Name HotplugSecurityDescriptor
-    Say "round $round online after $($clock.ElapsedMilliseconds) ms: $(Sddl (Guid).TrimEnd('\')) | $(Get-Partition -DiskNumber $Disk | ForEach-Object { $_.AccessPaths -join ' ' }) | session $((Get-IscsiSession).IsConnected)"
+function Descriptor($sddl) { $d = New-Object Security.AccessControl.RawSecurityDescriptor $sddl; $bytes = New-Object byte[] $d.BinaryLength; $d.GetBinaryForm($bytes, 0); , $bytes }
+$before = Get-ItemProperty $control
+Say "default descriptor: $((New-Object Security.AccessControl.RawSecurityDescriptor ([byte[]]$before.HotplugSecurityDescriptor), 0).GetSddlForm('All')) kind $((Get-Item $control).GetValueKind('HotplugSecurityDescriptor'))"
+Say "default secure open: $($before.HotplugSecureOpen) kind $((Get-Item $control).GetValueKind('HotplugSecureOpen'))"
+$nobody = 'O:BAG:SYD:P(A;;0x1301bf;;;S-1-5-21-1-2-3-1001)'
+$final = 'O:BAG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1301bf;;;S-1-5-21-1-2-3-1001)'
+function SystemOpen { try { [IO.File]::ReadAllText("$(Guid)secret.txt") } catch { $_.Exception.GetBaseException().Message } }
+function Ask($name) { New-Item "C:\probe\ask-$name" -ItemType File | Out-Null; while (-not (Test-Path "C:\probe\done-$name")) { Start-Sleep -Milliseconds 100 } }
+foreach ($secure in 'absent', 0, 1) {
+    foreach ($list in $nobody, $final) {
+        $key = @((Get-ChildItem $enum).PSChildName | Where-Object { $_ -like '*#0000000000010000' })
+        foreach ($k in $key) { New-ItemProperty -LiteralPath "$enum\$k" -Name DeviceCharacteristics -PropertyType DWord -Value 0x40000 -Force | Out-Null }
+        Set-Disk -Number $Disk -IsOffline $true
+        if ($secure -eq 'absent') { Remove-ItemProperty $control -Name HotplugSecureOpen -ErrorAction SilentlyContinue }
+        else { New-ItemProperty $control -Name HotplugSecureOpen -PropertyType DWord -Value $secure -Force | Out-Null }
+        New-ItemProperty $control -Name HotplugSecurityDescriptor -PropertyType Binary -Value (Descriptor $list) -Force | Out-Null
+        Set-Disk -Number $Disk -IsOffline $false
+        foreach ($try in 1..50) { if (Guid) { break }; Start-Sleep -Milliseconds 100 }
+        $name = "$secure-$(if ($list -eq $nobody) { 'nobody' } else { 'final' })"
+        Say "$name list: $(Sddl (Guid).TrimEnd('\')) | SYSTEM: $(SystemOpen)"
+        Ask $name
+    }
 }
+New-ItemProperty $control -Name HotplugSecurityDescriptor -PropertyType Binary -Value ([byte[]]$before.HotplugSecurityDescriptor) -Force | Out-Null
+# A dropped connection: does the volume stay, and with which list?
+Add-Type -Namespace Probe -Name Tcp -MemberDefinition '[DllImport("iphlpapi.dll")] public static extern int SetTcpEntry(int[] row);'
+$port = (Get-IscsiConnection).TargetPortNumber
+Say "drop connection to port $port"
+$held = [IO.File]::Open("$(Guid)secret.txt", 'Open', 'ReadWrite', 'ReadWrite')
+foreach ($c in Get-NetTCPConnection -RemoteAddress 127.0.0.1 -RemotePort $port -State Established) {
+    $swap = { param($p) (($p -band 0xff) -shl 8) -bor ($p -shr 8) }
+    Say "SetTcpEntry: $([Probe.Tcp]::SetTcpEntry([int[]](12, 0x0100007F, (& $swap $c.LocalPort), 0x0100007F, (& $swap $c.RemotePort))))"
+}
+$clock = [Diagnostics.Stopwatch]::StartNew(); $last = ''
+while ($clock.ElapsedMilliseconds -lt 25000) {
+    $g = Guid
+    $now = "disk $((Get-Disk | Where-Object BusType -eq 'iSCSI').Number) list $(if ($g) { Sddl $g.TrimEnd('\') }) connection $((Get-NetTCPConnection -RemoteAddress 127.0.0.1 -RemotePort $port -State Established).LocalPort)"
+    if ($now -ne $last) { Say "$($clock.ElapsedMilliseconds) ms: $now"; $last = $now }
+    Start-Sleep -Milliseconds 100
+}
+try { $held.WriteByte(83); $held.Flush($true); Say 'old handle writes' } catch { Say "old handle: $($_.Exception.GetBaseException().Message)" }
 Say "content: $([IO.File]::ReadAllText("$(Guid)secret.txt"))"
 Say 'READY-CLOSED'
 '@
@@ -93,8 +116,14 @@ schtasks.exe /run /tn probe | Out-Null
 Wait-For 'READY-OPEN'
 Outsider open
 New-Item C:\probe\go -ItemType File | Out-Null
+foreach ($secure in 'absent', '0', '1') { foreach ($list in 'nobody', 'final') {
+    $name = "$secure-$list"
+    foreach ($i in 1..600) { if (Test-Path "C:\probe\ask-$name") { break }; Start-Sleep -Milliseconds 100 }
+    Outsider $name
+    New-Item "C:\probe\done-$name" -ItemType File | Out-Null
+} }
 Wait-For 'READY-CLOSED'
-Outsider closed
+Outsider reconnected
 Get-Content C:\probe\out.txt
 & $exe off probe --json
 exit 0
