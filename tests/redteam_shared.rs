@@ -1,4 +1,4 @@
-//! Prepared shared-vault files handed to `unlock`/`inspect` (red-team review, step 2). Each test crafts a vault
+//! Prepared shared-vault files handed to `unlock`/`inspect`. Each test crafts a vault
 //! with a known password, then tampers the stored bytes an attacker controls and asserts the secure outcome:
 //! a crafted header never opens silently, never makes key derivation allocate or spin without bound, and a size
 //! that does not match the file is refused. Single-copy damage is recovered from the intact backup, by design.
@@ -9,6 +9,7 @@
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 
+use vvault::block::{BLOCK_SIZE, BlockDevice};
 use vvault::vault::{self, Fill, KdfParams, VaultError, VaultKind};
 
 const PASSWORD: &[u8] = b"correct horse battery staple";
@@ -183,4 +184,21 @@ fn rm_inspect_reports_kind_and_rejects_bad_size() {
     write(&path, &bytes);
     assert!(vault::inspect(&path).is_err());
     fs::remove_file(&path).unwrap();
+}
+
+/// Not a check by itself: `scripts/mac/redteam/18-hostile-disk.sh` uses it to put a prepared disk into a vault.
+#[test]
+#[ignore = "a tool for scripts/mac/redteam/18-hostile-disk.sh"]
+fn put_a_disk_into_a_vault() {
+    let path = |name| PathBuf::from(std::env::var_os(name).unwrap());
+    let disk = read(&path("REDTEAM_DISK"));
+    let mut device = open(&path("REDTEAM_VAULT"), b"redteam-pw").unwrap();
+    assert_eq!(disk.len() as u64, device.block_count() * BLOCK_SIZE as u64);
+    for (chunk, at) in disk
+        .chunks(1 << 20)
+        .zip((0..).step_by((1 << 20) / BLOCK_SIZE))
+    {
+        device.write_blocks(at, chunk).unwrap();
+    }
+    device.flush().unwrap();
 }

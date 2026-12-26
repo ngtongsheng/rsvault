@@ -1,25 +1,21 @@
 #!/bin/bash
-# RM: can the other account take the volume away from its owner or mount it a second time elsewhere? The mount guard
-# registers with Disk Arbitration and refuses every mount/unmount of the vault's disk but the one it makes itself.
-# From the other account we try diskutil unmount (by folder and by node) and diskutil mount. Needs the job runner.
-# Result when the review ran: unmount refused ("The vault is open"); mount is a no-op because it is already mounted;
-# the mount table still shows exactly one mount, at the owner's folder. HELD.
-set -u
+# Without force (06 uses force): can the other account unmount the volume of a vault that is on, or have it mounted elsewhere?
+# Control: it can unmount an ordinary disk image of the owner.
 source "$(dirname "$0")/lib.sh"
+make_vault test
+must_on test
+at="$HOME/vvault/test"
+part=$(device_at "$at")
+control_image mount
+[[ -n "$CONTROL_AT" ]] || not_run "the control is not mounted"
 
-make_vault test >/dev/null
-on_vault test >/dev/null
-MP=$(mount_path test)
-DISK=$(/sbin/mount | sed -n "s| on $MP .*||p" | head -1)
-
-JOB=$(cat <<EOF
-echo "-- try to unmount the owner's volume by folder --"; diskutil unmount "$MP" 2>&1 | head -2
-echo "-- try to unmount by node --"; diskutil unmount "$DISK" 2>&1 | head -2
-echo "-- try to mount it (a second time / elsewhere) --"; diskutil mount "$DISK" 2>&1 | head -2
-echo "-- how many mounts of this disk exist now --"; /sbin/mount | grep -c "$DISK"
-EOF
-)
-echo "=== attack: other account unmount/remount of $DISK ==="
-as_other_account 40 "$JOB"
-echo "=== owner view: still exactly one mount at $MP ==="
-/sbin/mount | grep "$DISK" || echo "(gone - would be a failure)"
+as_other 90 "diskutil unmount $CONTROL_PART; echo '--- vault'
+diskutil unmount '$at'; diskutil unmount $part; diskutil unmountDisk ${part%s*}
+diskutil mount $part; /sbin/umount -f '$at'"
+echo "$REPLY_OTHER"
+is_mounted "$CONTROL_AT" && not_run "the control was not unmounted either, so a refusal shows nothing"
+[[ $(/sbin/mount | grep -c "^$part on ") == 1 ]] || through "the volume is not mounted exactly once"
+is_mounted "$at" || through "the volume was taken from its owner"
+echo still-writable >"$at/after.txt" && [[ $(cat "$at/after.txt") == still-writable ]] ||
+    through "the owner cannot write any more"
+held "the volume stayed with its owner; the control was unmounted"

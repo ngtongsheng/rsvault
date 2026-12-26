@@ -1,50 +1,109 @@
 #!/bin/bash
-# Shared setup for the Mac red-team scripts. Each attack script sources this, builds nothing (run build-mac.sh first),
-# works in a throwaway HOME, and leaves nothing mounted. Nothing here needs sudo.
-#
-# The attack-account scripts (02, 03 as noted) need the job runner, which the person at this Mac starts once with:
-#   sudo /bin/bash scripts/mac/attack-account.sh
+# Shared by the attack scripts here. Build first with scripts/build-mac.sh. Each script works in a throwaway HOME, needs
+# no sudo and decides by itself:
+#   exit 0  the attack ran and was held off
+#   exit 1  the attack got through
+#   exit 2  nothing was shown: no job runner, a vault that is not on, a control that failed, no output
 set -u
-
-# The repo root is three levels above this file.
 REDTEAM_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$REDTEAM_DIR/../../.." && pwd)
 VV="$ROOT/target/mac/Vault.app/Contents/MacOS/vvault"
-ATTACK_JOB="$ROOT/scripts/mac/attack-job.sh"
+GENUINE=$VV
 
-if [[ ! -x "$VV" ]]; then
-    echo "build first: bash scripts/build-mac.sh" >&2
-    exit 2
-fi
+held() { echo "HELD: $1"; exit 0; }
+through() { echo "GOT THROUGH: $1"; exit 1; }
+not_run() { echo "NOT SHOWN: $1" >&2; exit 2; }
 
-# A throwaway HOME, removed on exit. TMPDIR stays the real per-user one, so the NFS socket keeps its private dir.
-RT_HOME=$(mktemp -d /tmp/vvault-rt.XXXXXX)
+[[ -x "$VV" ]] || not_run "build first: bash scripts/build-mac.sh"
+RT_HOME=$(cd "$(mktemp -d /tmp/vvault-rt.XXXXXX)" && pwd -P) || not_run "no temporary folder"
 export HOME="$RT_HOME"
+RUNS="$HOME/Library/Application Support/vvault/on.noindex"
+CONTROL_DISK=""
+
+vv() { arch -arm64 "$VV" "$@"; }
+is_mounted() { /sbin/mount | grep -qF " on $1 ("; }
+device_at() { /sbin/mount | awk -v at=" on $1 (" 'index($0, at) { print $1; exit }'; }
 
 cleanup() {
-    # Off every registered vault (a no-op for one already off), so nothing is left mounted, then remove the HOME.
-    local names
-    names=$(vv status --json 2>/dev/null | /usr/bin/python3 -c \
-        'import sys,json
-for v in json.load(sys.stdin).get("vaults", []):
-    print(v["name"])' 2>/dev/null)
-    for name in $names; do vv off "$name" >/dev/null 2>&1; done
-    rm -rf "$RT_HOME" 2>/dev/null
+    local status=$? name
+    # A script may have run a copy of the program that is gone by now.
+    VV=$GENUINE
+    for name in $(vv status --json 2>/dev/null |
+        /usr/bin/python3 -c 'import json, sys; print(*(v["name"] for v in json.load(sys.stdin)["vaults"]))'); do
+        vv off "$name" --json >/dev/null 2>&1
+    done
+    [[ -z "$CONTROL_DISK" ]] || hdiutil detach "$CONTROL_DISK" >/dev/null 2>&1
+    # Never empties a folder that something is still mounted in.
+    if /sbin/mount | grep -qF " on $RT_HOME/"; then
+        echo "STILL MOUNTED in $RT_HOME, left as it is" >&2
+        exit 2
+    fi
+    rm -rf "$RT_HOME"
+    exit "$status"
 }
 trap cleanup EXIT
 
-vv() { arch -arm64 "$VV" "$@"; }
-
-# make_vault <name> [size]: a shared vault with password "redteam-pw".
 make_vault() {
-    local name=$1 size=${2:-32M}
-    printf 'redteam-pw' | vv create "$name" --size "$size" --quick --password-stdin --json
+    printf 'redteam-pw\n' | vv create "$1" --size 32M --quick --password-stdin --json >/dev/null ||
+        not_run "cannot create $1"
+}
+try_on() { printf 'redteam-pw\n' | vv on "$1" --password-stdin --json 2>&1; }
+must_on() {
+    local said
+    said=$(try_on "$1") || not_run "$1 did not turn on: $said"
+    is_mounted "$HOME/vvault/$1" || not_run "$1 says it is on and is not mounted"
 }
 
-on_vault() { printf 'redteam-pw' | vv on "$1" --password-stdin --json; }
+# The process that serves a vault of this HOME, from the name of its run folder: never another vault's server.
+server_of() {
+    local run pid
+    for run in "$RUNS/$1".*; do
+        pid=${run##*/"$1".}
+        pid=${pid%%-*}
+        [[ "$pid" =~ ^[0-9]+$ && "$(cat "$run/lock" 2>/dev/null)" == "$pid" ]] || continue
+        [[ "$(ps -o command= -p "$pid")" == "$VV serve" ]] && echo "$pid" && return
+    done
+    return 1
+}
 
-# The real (resolved) mount path of a vault's folder.
-mount_path() { echo "/private$RT_HOME/vvault/$1"; }
+# Runs a command as the other account. What it prints ends up in REPLY_OTHER; its last line has to be "done", so that a
+# job that was cut short is not taken for one that was refused.
+as_other() {
+    REPLY_OTHER=$(arch -arm64 bash "$ROOT/scripts/mac/attack-job.sh" "$1" "$2; echo done" 2>/dev/null)
+    [[ "$(tail -n 1 <<<"$REPLY_OTHER")" == "done" ]] || not_run "the other account's job did not run to its end"
+}
 
-# Run <command> as the other account, waiting at most <seconds>. Prints its output. Exits non-zero if no runner.
-as_other_account() { arch -arm64 bash "$ATTACK_JOB" "$1" "$2"; }
+# An ordinary disk image that is open to everybody, to show that an attack works where nothing guards against it.
+# Sets CONTROL_DISK; with "mount" also CONTROL_AT.
+make_control_image() {
+    chmod 755 "$HOME"
+    hdiutil create -size 32m -fs ExFAT -volname CONTROL -layout MBRSPUD "$HOME/control.dmg" >/dev/null 2>&1 ||
+        not_run "no control image"
+    chmod 666 "$HOME/control.dmg"
+}
+control_image() {
+    local image="$HOME/control.dmg" output
+    [[ -e "$image" ]] || make_control_image
+    if [[ "${1:-}" == mount ]]; then output=$(hdiutil attach -nobrowse "$image" 2>/dev/null); else output=$(hdiutil attach -nomount "$image" 2>/dev/null); fi
+    CONTROL_DISK=$(awk 'NR == 1 { print $1 }' <<<"$output")
+    CONTROL_PART=$(awk '/^\/dev\/disk[0-9]+s/ { print $1; exit }' <<<"$output")
+    [[ "$CONTROL_DISK" == /dev/disk* && -n "$CONTROL_PART" ]] || not_run "the control image did not attach"
+    CONTROL_AT=$(/sbin/mount | awk -v d="$CONTROL_PART" '$1 == d { sub(/.* on /, ""); sub(/ \(.*/, ""); print }')
+}
+
+# A folder that the other account can write, with the file of a vault "test" in it. Sets SHARED and FILE.
+make_shared_vault() {
+    SHARED=$(mktemp -d /Users/Shared/vvault-rt.XXXXXX) || not_run "no shared folder"
+    chmod 777 "$SHARED"
+    trap 'status=$?; as_other 20 "rm -rf $SHARED/*" >/dev/null 2>&1; rm -rf "$SHARED"; (exit $status); cleanup' EXIT
+    FILE="$SHARED/test.rsv"
+    printf 'redteam-pw\n' | vv create test --size 32M --quick --path "$FILE" --password-stdin --json >/dev/null ||
+        not_run "cannot create a vault in a shared folder"
+}
+
+# Ends a command after <seconds>: exit code 142 then.
+within() {
+    local seconds=$1
+    shift
+    perl -e 'alarm shift; exec @ARGV' "$seconds" arch -arm64 "$@"
+}

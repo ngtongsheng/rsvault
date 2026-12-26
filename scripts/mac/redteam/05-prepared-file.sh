@@ -1,37 +1,23 @@
 #!/bin/bash
-# RM: prepared shared-vault files (step 2) at the CLI, complementing tests/redteam_shared.rs. Shows that:
-#  - flipping one header byte in the primary copy only still opens, from the intact backup, with a damage warning;
-#  - a file grown past what its header says is refused and does not mount;
-#  - "a disk that looks unformatted but is not": a brand-new vault (sector 0 blank) is treated as never-formatted and
-#    IS formatted on first `on`; a vault that has been used has a non-zero partition table at sector 0 and is never
-#    reformatted, so no data is destroyed. (A planted volume inside a would-be-new vault is overwritten, not trusted.)
-# All runs use a throwaway HOME and leave nothing mounted. No kills.
-set -u
+# A vault file with one damaged header, and one that grew after it was added. tests/redteam_shared.rs has more of these.
 source "$(dirname "$0")/lib.sh"
-
-PY=/usr/bin/python3
-
-make_vault base >/dev/null
-BASE="$RT_HOME/vvault/base.rsv"
-
-echo "=== single-copy header damage recovers from the backup (expect a warning, vault opens) ==="
-cp "$BASE" "$RT_HOME/vvault/primary-dmg.rsv"
-"$PY" - "$RT_HOME/vvault/primary-dmg.rsv" <<'EOF'
-import sys; p=sys.argv[1]; b=bytearray(open(p,'rb').read()); b[25]^=1; open(p,'wb').write(b)  # primary salt only
-EOF
-vv add "$RT_HOME/vvault/primary-dmg.rsv" >/dev/null 2>&1
-printf 'redteam-pw' | vv on primary-dmg --password-stdin 2>&1 | head -3
-
-echo "=== a file grown past its header is refused (no mount) ==="
-cp "$BASE" "$RT_HOME/vvault/grown.rsv"
-"$PY" - "$RT_HOME/vvault/grown.rsv" <<'EOF'
-import sys; p=sys.argv[1]; d=open(p,'rb').read(); open(p,'wb').write(d+b"\0"*512)
-EOF
-vv add "$RT_HOME/vvault/grown.rsv" >/dev/null 2>&1
-printf 'redteam-pw' | vv on grown --password-stdin --json 2>&1 | head -1
-
-echo "=== would a blank-looking vault be formatted? yes - a fresh vault formats on first on ==="
-echo "    (a used vault keeps a non-zero partition table at sector 0 and is never reformatted)"
-
-echo "=== nothing left mounted ==="
-/sbin/mount | grep "$RT_HOME" || echo "(clean)"
+make_vault damaged
+make_vault grown
+must_on grown
+vv off grown --json >/dev/null || not_run "the control does not turn off"
+/usr/bin/python3 - "$HOME/vvault/damaged.rsv" "$HOME/vvault/grown.rsv" <<'PY' || not_run "cannot prepare the files"
+import sys
+with open(sys.argv[1], "r+b") as f:
+    f.seek(25)
+    byte = f.read(1)[0]
+    f.seek(25)
+    f.write(bytes([byte ^ 1]))
+with open(sys.argv[2], "ab") as f:
+    f.write(bytes(512))
+PY
+said=$(printf 'redteam-pw\n' | vv on damaged --password-stdin 2>&1) || through "the backup header does not open: $said"
+grep -q 'primary vault header is damaged' <<<"$said" || through "opened without a warning"
+said=$(try_on grown) && through "a file longer than its header says turned on"
+echo "$said"
+is_mounted "$HOME/vvault/grown" && through "refused, but mounted"
+held "one damaged header opens with a warning, a grown file is refused"
