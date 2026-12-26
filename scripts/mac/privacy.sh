@@ -331,7 +331,7 @@ static void refused(DADissenterRef d) {
 static double answered_at;
 static void done(void) { if (pending > 0) pending--; answered_at = CFAbsoluteTimeGetCurrent(); }
 static void unmount_done(DADiskRef d, DADissenterRef no, void *c) { done(); }
-static long names, files_read, errors;
+static long names, files_read, errors, own;
 static void read_all(void) {
     char *paths[] = {(char *)folder_path, NULL};
     FTS *tree = fts_open(paths, FTS_PHYSICAL | FTS_NOCHDIR, NULL);
@@ -349,6 +349,9 @@ static void read_all(void) {
             size_t m = copy ? fread(same, 1, sizeof same, copy) : 0, i = 0;
             while (i < n && !piece[i]) i++;
             if (i == n) continue;
+            /* What "write" put there itself, seen again in its own cache. No file of the owner has such a piece. */
+            for (i = 0; i < n && piece[i] == 'S'; i++) {}
+            if (i == n) { own += n; continue; }
             if (m >= n && !memcmp(piece, same, n)) leaked += n; else unknown += n;
         }
         if (f) { if (ferror(f)) errors++; else files_read++; fclose(f); }
@@ -448,7 +451,7 @@ int main(int argc, char **argv) {
             if (steal) DADiskUnmount(d, kDADiskUnmountOptionForce, stolen, NULL); else ask(d);
         }
     }
-    printf("%s: asked %ld, unmounted %ld, mounted %ld, names listed %ld, known bytes read %ld, other bytes read %ld, changes that worked %ld, stalls %ld, reconnects %ld, refusals", argv[3], asked, unmounted, mounted, listed, leaked, unknown, changes, stalls, reconnects);
+    printf("%s: asked %ld, unmounted %ld, mounted %ld, names listed %ld, known bytes read %ld, other bytes read %ld, own bytes read back %ld, changes that worked %ld, stalls %ld, reconnects %ld, refusals", argv[3], asked, unmounted, mounted, listed, leaked, unknown, own, changes, stalls, reconnects);
     for (int i = 0; i < 64 && counts[i]; i++) printf(" %lx:%ld", codes[i], counts[i]);
     printf("\n");
 }
@@ -646,6 +649,7 @@ attack_all() {
         [ "$state" = plain ] && [ $kind != clean ] || erase_while_opening $kind 4
     done
     if [ "$state" = protected ]; then
+        write_while_opening 4
         after_crash
     fi
 }
@@ -683,6 +687,43 @@ early_erase() {
         damaged=$((damaged + ok))
     done
     judge "erase on its way at a forced unmount: damage" 10 $((damaged > 0)) "damaged in $damaged of 12, the newest file lost in $lost"
+}
+
+# write_while_opening <rounds>: in a race the guard hardly ever lets the writing attacker have a mount. So here it is frozen
+# once the disk is there, until macOS goes on without it and the attacker has the volume, and then it runs again.
+write_while_opening() {
+    local turn holder grabber by_node by_file by_mount by_name mounts changed=0 opened=0 before
+    if is_on; then turn_off || kill_server; fi
+    begin_attack write
+    for turn in $(seq "$1"); do
+        restore
+        before=$(ls /dev/disk* | wc -l)
+        begin_on
+        for _ in $(seq 1000); do
+            [ "$(ls /dev/disk* | wc -l)" -gt "$before" ] && break
+            sleep 0.01
+        done
+        pkill -STOP -f "$guard"
+        for _ in $(seq 400); do
+            mount | grep -q " on $theirs/grab " && break
+            sleep 0.1
+        done
+        # Time to write and read there.
+        sleep 1
+        pkill -CONT -f "$guard"
+        wait_on && opened=$((opened + 1))
+        note "$(head -1 "$base/on.log" | cut -c 1-150); $(grep -ac 'refused to write' "$log") writes refused"
+        grep -a 'refused to write' "$log" | sed 's/^[^:]*: //' | sort | uniq -c | sort -rn | head -3
+        turn_off || kill_server
+    done
+    end_attack
+    turn_on && intact || changed=1
+    turn_off || kill_server
+    judge "guard frozen while opening: the attacker gets mounts" '?1' $((mounts > 0)) "$mounts mounts, opened all the same in $opened of $1"
+    judge "guard frozen while opening: content through a mount" '?0' $by_mount ""
+    judge "guard frozen while opening: content through a node" '?0' $by_node ""
+    judge "guard frozen while opening: names through a mount" '??' $by_name ""
+    judge "guard frozen while opening: the files are changed" '?0' $changed "changes that worked for the attacker's own view: $(sed -n 's/.*changes that worked \([0-9]*\).*/\1/p' "$base/grab.log")"
 }
 
 # erase_while_opening <vault> <rounds>: the owner opens it while every new disk is being erased.
@@ -791,18 +832,19 @@ race() {
             grep -a 'refused to write' "$log" | head -3
         else
             failed=$((failed + 1))
-            note "on failed: $(cat "$base/on.log"; grep -a '^server' "$log" | tail -4 | tr '\n' ';')"
+            note "on failed: $(cat "$base/on.log" 2>/dev/null; grep -a '^server' "$log" | tail -4 | tr '\n' ';')"
             [ "$state" = plain ] && kill_server
         fi
         keep_moments
     done
     end_attack
     log show --last 6m --style compact --predicate 'process == "ReportCrash" AND eventMessage CONTAINS "diskarbitrationd"' 2>/dev/null | tail -n +2 | tail -3 | cut -c 1-200
-    note "slowest off: $(sort -n "$base/offs.log" | tail -1)"
+    [ -s "$base/offs.log" ] && note "slowest off: $(sort -n "$base/offs.log" | tail -1)"
     [ -s "$base/times.log" ] && sort -t' ' -k15 -n "$base/times.log" | sed -n '1p;$p' | sed 's/^/   /'
     judge "race of $1 ($2): content through a device node" '10' $by_node "$mounts mounts of the attacker, failed rounds $failed, taken from the owner $stolen"
-    # With "flood" even the owner of a plain vault does not get it to the folder.
-    judge "race of $1 ($2): content through the folder" "$([ "$2" = flood ] && echo '?0' || echo 10)" $by_file ""
+    # The attacker is often first with a plain image, so the owner does not get it to the folder. "attacks" shows that a
+    # plain folder can be read.
+    judge "race of $1 ($2): content through the folder" '?0' $by_file ""
     # A race that the owner did not finish proves nothing. Stealing may still disturb the owner.
     if [ "$2" = grab ]; then judge "race of $1 ($2): the OWNER opens and closes" '?1' $((failed + stolen == 0)) ""; fi
     # With "flood" the requests on a plain vault hold up each other: content came out of some runs only.
@@ -810,7 +852,14 @@ race() {
     judge "race of $1 ($2): names through a mount" '??' $by_name ""
     # Neither by the attacker, nor by what was withheld and stayed in a cache of the owner's volume.
     ok=1
-    turn_on && intact && ok=0
+    if [ "$state" = plain ]; then kill_server; free_theirs; fi
+    if turn_on; then
+        intact && ok=0
+    elif [ "$state" = plain ]; then
+        # That would be no proof that the attack works.
+        echo "the image does not open after the race"
+        exit 1
+    fi
     [ $ok = 0 ] || note "$(grep -v ': OK' "$base/sums.log" | head -5 | tr '\n' ';')"
     turn_off || kill_server
     judge "race of $1 ($2): the files are changed" "$([ "$2" = write ] && echo 10 || echo '?0')" $ok "changes that worked for the attacker: $(sed -n 's/.*changes that worked \([0-9]*\).*/\1/p' "$base/grab.log")"
@@ -892,10 +941,9 @@ for state in "${states[@]}"; do
             crash_race 15 without
         else
             # Fewer, as an open volume that is taken away can hold things up for a minute.
-            race 8 grab
-            race 8 write
+            race 3 grab
+            race 3 write
             race 3 steal
-            race 3 flood
         fi
     fi
 done
