@@ -175,7 +175,8 @@ the 12 rounds, and the files were intact afterwards. So the zeros do keep the co
 - **A service of macOS that reads a file right after the mount**, in the fraction of a second before the files are shown, could keep
   zeros in the cache of the volume, which the comparison does not see. Never seen: files were intact after every race. The product
   should test it with folders and files that such services use.
-- Speed was not measured. The NFS mount now has no read-ahead and no attribute cache.
+- **Other disk images.** While a vault is on, `hdiutil attach` of an unrelated image fails. See "Daily use on this Mac".
+- Speed is under "Daily use on this Mac".
 
 An administrator can become root and read everything, as before.
 
@@ -259,3 +260,74 @@ in each run. Whether that was before or after the kill was not checked.
 
 Between the two the guard got a log with times and stops waiting for a dead server, and the races got new attacks. The other rows
 "last version" above are from parts of `races protected` before the restart.
+
+## Daily use on this Mac
+
+The spike's checks again, 2026-12-26, macOS 27.2.1, M1, page size 16384, signed-in desktop, time zone offset +08:00. The
+hosted numbers are those of `mount-result.md` (Apple silicon, macOS 27.0.1), which ran without the guard.
+
+**Runs of `roundtrip.sh`.** The first failed in the first kill: `off: exit 1`, `umount ... Resource busy`, and the empty
+work and socket folders stayed. Cause: the guard now unmounts the server's folder itself, at the same time as `off`. `off`
+in `src/mac.rs` now tries again until the mount is gone. After that: one full run, exit code 0, and two runs without the
+kill sections (a copy of the script outside the repository, to save kills), both exit code 0. So the fix has run through the
+five kills of one full run only. The privacy attacks were not run again; the change is in the cleanup after a dead server.
+
+| Check | Hosted machine | This Mac |
+|---|---|---|
+| Files written by Windows, write, delete, second opening | all as expected | all hashes right, in each run |
+| Vault file opaque, wrong password refused | passes | passes |
+| `on` | 1.2 to 2.8 s | 1.1 to 1.35 s |
+| `off` | 0.4 to 0.7 s, once 11.0 s | 0.15 to 0.3 s |
+| Write 24 MiB with `fsync`, nine tries | 25 to 75 MB/s | 75 to 89 MB/s |
+| Read 24 MiB after `off` and `on`, nine tries | 98 to 244 MB/s | 423 to 486 MB/s |
+| Plain image, write and read | 90 and 516 MB/s | 913 to 1369 and 1909 to 2029 MB/s |
+| `off` right after a kill | 8.4 to 8.6 s | 3.1 to 3.3 s; 8.2 s with `--plain` |
+| Folder used after a kill, before `off` | hung, or lost a write | no hang: empty, read "no such file", write "permission denied" |
+| File synced before the kill, `fsync` and full fsync | there | there, one kill each |
+| `on --diskutil` | works | works |
+
+The reads may come from the system's cache of the encrypted vault file.
+
+**Time stamps.**
+- A file written here has the clock's time, to the second. A time set with `touch` is read back exactly.
+- A file written by Windows (on a PC at +08:00, stored offset +8 h) shows the same time here.
+- **Difference:** macOS stores its own times with offset **-8 h**, on a Mac at +08:00: written at 08:37:46 +08:00, stored as
+  the day before 16:37:46 -8 h. That is the same moment, so a reader that uses the offset shows it right. A reader that
+  ignores it would be 16 hours off. Why -8 is not known. Not tested: that Windows shows these times right (look at a file
+  written on the Mac, on the PC), and a Mac at another offset.
+
+**Finder.** No prompt was seen. Nobody watched the screen; this is from the list of windows.
+- **`open <folder>` shows no window for the volume's root**, with exit code 0. Also `open -a Finder` and a trailing slash.
+  Finder logs `FileIDTreeBeginTransaction ... returned -36`. A subfolder of the vault opens, and so does an ordinary temp
+  folder. Unprotected exFAT images mounted by `diskutil` at a temp folder, `nobrowse` or not, did not open either, so this is
+  not from the protection. A volume under `/Volumes`, and a folder outside the temp folder, were not tried. The product has
+  to find another way to show the root.
+- No `.DS_Store` appeared, after opening a subfolder either.
+- **Every new file got a `._` file**, with `cp`, `cp -X` and `ditto`, and folders too. The hosted machines had none with
+  `cp -X`. Inferred: macOS puts `com.apple.provenance` on what a desktop app's processes write, and exFAT has no place for it
+  but `._`. Other attributes are kept the same way.
+- Copying with Finder's own engine was **not tested**: asking Finder by AppleScript would have raised a prompt (the system
+  answered -1744, consent needed). `cp` and `ditto` were used.
+
+**Idle.** On and left alone for 615 s, display on, no sleep. Then a 1 MiB file not read since the opening had the right
+hash and a new file was written, together 0.3 s.
+
+**Spotlight and Time Machine.**
+- `mdutil -s` on the open volume: `Error: unknown indexing state`. No `.Spotlight-V100` or `.fseventsd` on it.
+- `mdfind` found no file in it by name or content. It found none in an ordinary temp folder either, so this **proves
+  nothing**. Whether Spotlight would read a vault opened outside the temp folder is not tested.
+- `tmutil isexcluded` says excluded for the folder and its files. It says the same for the vault file in the temp folder
+  and "included" for a file in the home folder, so this may be from the location. No backup destination is set up; a backup
+  was not tested.
+
+**Other disk images while a vault is on.** `hdiutil attach` of an unrelated image, a new exFAT `.dmg` or a raw one, fails
+with `no mountable file systems`, and the guard logs `refused to mount` for it. With the vault off the same command works.
+`diskutil image attach` works with the vault on, and so does `--noMount` followed by `diskutil mount`. Inferred: at that
+moment the image does not say where it comes from, and the guard refuses such images. It takes nothing away from the
+protection, but the user is stopped from opening some images. Opening a `.dmg` in Finder was not tested. Not fixed here: a
+change to the guard needs the attacks and races again.
+
+**Not tested:** sleep, the look in Finder, logging out, a disk over 32 MiB, power loss.
+
+Six servers were killed for these checks. Afterwards nothing of the spike was mounted or attached.
+

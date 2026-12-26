@@ -459,15 +459,17 @@ pub fn off(folder: &Path) -> Result<(), Box<dyn Error>> {
     if UnixStream::connect(&socket).is_err() {
         eprintln!("the server is gone, cleaning up");
         // The NFS mount first: with nobody to answer it, a detach would wait for it. A watcher may have been here.
-        if server_socket_at(&mounts, &nfs).is_some() {
-            run(UMOUNT, &["-f", text(&nfs)?])?;
-        }
-        if let Some(disk) = disk_at(&mounts, &folder)
-            && let Err(e) = run(HDIUTIL, &["detach", "-force", disk])
-            // macOS detaches the disk itself once the image is gone, and may have been faster.
-            && Path::new(disk).exists()
-        {
-            return Err(e.into());
+        // The guard of a protected vault does the same at the same time, so an attempt can find it busy.
+        retry(|| match server_socket_at(&run(MOUNT, &[])?, &nfs) {
+            Some(_) => run(UMOUNT, &["-f", text(&nfs)?]).map(drop),
+            None => Ok(()),
+        })?;
+        if let Some(disk) = disk_at(&mounts, &folder) {
+            // macOS or the guard may detach the disk too, and be faster.
+            retry(|| match run(HDIUTIL, &["detach", "-force", disk]) {
+                Err(e) if Path::new(disk).exists() => Err(e),
+                _ => Ok(()),
+            })?;
         }
         fs::remove_file(&socket)?;
         fs::remove_dir(socket.parent().ok_or("the socket has no folder")?)?;
