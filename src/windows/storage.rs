@@ -599,7 +599,7 @@ mod tests {
     #[test]
     fn reads_the_owner_sid_of_this_process() {
         let sid = process_owner_sid(std::process::id()).unwrap();
-        crate::ipc::validate_sid(&sid).unwrap();
+        crate::windows::ipc::validate_sid(&sid).unwrap();
         assert!(sid.starts_with("S-1-5-"), "{sid}");
     }
 

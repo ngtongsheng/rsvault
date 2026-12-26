@@ -5,9 +5,9 @@ use std::path::PathBuf;
 
 use super::on_vaults;
 use crate::Error;
-use crate::mount::AccessPath;
 use crate::registry::Registry;
 use crate::vault;
+use crate::windows::mount::AccessPath;
 
 #[derive(Debug)]
 pub enum State {

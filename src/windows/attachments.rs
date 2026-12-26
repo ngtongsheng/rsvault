@@ -5,11 +5,11 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::mount::{self, MountPoint};
-use crate::portal_list::PortalList;
-use crate::server::VaultServer;
-use crate::service_log::ServiceLog;
-use crate::storage;
+use crate::windows::mount::{self, MountPoint};
+use crate::windows::portal_list::PortalList;
+use crate::windows::server::VaultServer;
+use crate::windows::service_log::ServiceLog;
+use crate::windows::storage;
 
 /// What the vaults that are on use, so clean-up leaves it alone.
 #[derive(Default)]

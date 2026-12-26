@@ -6,11 +6,11 @@ use serde::Serialize;
 use zeroize::Zeroizing;
 
 use super::{explorer_path, on_vaults, reply_message};
-use crate::explorer;
-use crate::ipc::{self, Request};
-use crate::mount::{self, AccessPath};
 use crate::registry::{self, Registry, VaultEntry};
-use crate::service;
+use crate::windows::explorer;
+use crate::windows::ipc::{self, Request};
+use crate::windows::mount::{self, AccessPath};
+use crate::windows::service;
 use crate::{Error, ErrorKind};
 
 /// A registered vault ready to turn on: the service runs and the mount folder is empty.

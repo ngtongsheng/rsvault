@@ -3,7 +3,7 @@
 
 use std::io;
 
-use crate::hidden_process;
+use crate::windows::hidden_process;
 
 const KEY: &str = r"HKLM\SYSTEM\CurrentControlSet\Services\mountmgr";
 const VALUE: &str = "NoAutoMount";

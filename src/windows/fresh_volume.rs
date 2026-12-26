@@ -14,8 +14,8 @@ use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
-use crate::hidden_process;
-use crate::volume_acl::{ADMINISTRATORS, SYSTEM};
+use crate::windows::hidden_process;
+use crate::windows::volume_acl::{ADMINISTRATORS, SYSTEM};
 
 /// The one folder Windows makes on a new volume by itself.
 const WINDOWS_FOLDER: &str = "System Volume Information";
@@ -150,7 +150,7 @@ fn is_windows(sid: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage;
+    use crate::windows::storage;
     use std::path::PathBuf;
     use std::process::Command;
 
@@ -231,9 +231,9 @@ mod tests {
             &planted,
             &["/inheritance:r", "/grant:r", "*S-1-1-0:(OI)(CI)F"],
         );
-        crate::volume_acl::restrict(&root, &me()).unwrap();
+        crate::windows::volume_acl::restrict(&root, &me()).unwrap();
         assert!(
-            crate::volume_acl::read_sddl(&planted)
+            crate::windows::volume_acl::read_sddl(&planted)
                 .unwrap()
                 .contains(";;;WD)"),
             "restrict reaches the planted folder, so this test proves nothing"

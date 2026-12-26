@@ -8,11 +8,11 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use std::thread;
 use std::time::Duration;
 
-use crate::fresh_volume;
 use crate::registry::VaultEntry;
-use crate::server::{IQN_PREFIX, VaultServer};
-use crate::storage::{Disk, PARTITION_STYLE_RAW, Partition, Storage};
-use crate::volume_acl;
+use crate::windows::fresh_volume;
+use crate::windows::server::{IQN_PREFIX, VaultServer};
+use crate::windows::storage::{Disk, PARTITION_STYLE_RAW, Partition, Storage};
+use crate::windows::volume_acl;
 use crate::{Error, ErrorKind};
 
 /// Where the vault's volume appears.
@@ -372,7 +372,7 @@ pub fn attach(
     let access = mount_point.access_path();
     let want = access.display();
     let storage = Storage::connect()?;
-    let _automount = crate::automount::AutomountGuard::disable()?;
+    let _automount = crate::windows::automount::AutomountGuard::disable()?;
     let mut disk = connect_disk(&storage, server)?;
     if disk.partition_style == PARTITION_STYLE_RAW {
         disk = format_new_vault(&storage, server, &disk, label, &want, owner)?;

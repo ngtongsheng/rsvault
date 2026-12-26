@@ -21,7 +21,7 @@ use widestring::U16CString;
 use zeroize::Zeroizing;
 
 use crate::registry;
-use crate::service;
+use crate::windows::service;
 use crate::{Error, ErrorKind};
 
 pub const PIPE: &str = r"\\.\pipe\vvault";

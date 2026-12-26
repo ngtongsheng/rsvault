@@ -21,17 +21,17 @@ use std::time::Duration;
 use interprocess::os::windows::named_pipe::{PipeListener, PipeListenerOptions, pipe_mode};
 use windows_services::{Command as ServiceCommand, Service};
 
-use crate::attachments::{Attachments, InUse};
-use crate::client_account;
-use crate::ipc::{self, Client, OnVault, Request, Response};
-use crate::mount::{self, MountPoint};
-use crate::mounted_vaults::{self, MountedVaults, VaultKey};
-use crate::portal_list::PortalList;
 use crate::registry::Registry;
-use crate::server::VaultServer;
-use crate::service_log::ServiceLog;
-use crate::storage;
 use crate::vault;
+use crate::windows::attachments::{Attachments, InUse};
+use crate::windows::client_account;
+use crate::windows::ipc::{self, Client, OnVault, Request, Response};
+use crate::windows::mount::{self, MountPoint};
+use crate::windows::mounted_vaults::{self, MountedVaults, VaultKey};
+use crate::windows::portal_list::PortalList;
+use crate::windows::server::VaultServer;
+use crate::windows::service_log::ServiceLog;
+use crate::windows::storage;
 use crate::{Error, ErrorKind};
 
 type Listener = PipeListener<pipe_mode::Bytes, pipe_mode::Bytes>;

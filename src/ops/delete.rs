@@ -6,11 +6,11 @@ use serde::Serialize;
 use zeroize::Zeroizing;
 
 use super::{explorer_path, on_vaults, reply_message};
-use crate::explorer;
-use crate::ipc::{self, Request};
-use crate::mount;
 use crate::registry::{Registry, VaultEntry};
 use crate::vault;
+use crate::windows::explorer;
+use crate::windows::ipc::{self, Request};
+use crate::windows::mount;
 use crate::{Error, ErrorKind};
 
 /// A vault that waits for its password. It may still be on.

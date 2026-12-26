@@ -9,8 +9,8 @@ use std::os::windows::fs::OpenOptionsExt;
 use interprocess::os::windows::named_pipe::{PipeListenerOptions, pipe_mode};
 
 use crate::Error;
-use crate::ipc::{self, Client, MEMBER_ACCESS};
-use crate::storage;
+use crate::windows::ipc::{self, Client, MEMBER_ACCESS};
+use crate::windows::storage;
 
 const GENERIC_READ: u32 = 0x8000_0000;
 
@@ -55,8 +55,8 @@ fn holds_account(client: &Client, sid: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ipc::Request;
-    use crate::ipc::tests::{connected_client, current_user_sid};
+    use crate::windows::ipc::Request;
+    use crate::windows::ipc::tests::{connected_client, current_user_sid};
 
     #[test]
     fn rt_10_the_clients_own_account_is_confirmed() {

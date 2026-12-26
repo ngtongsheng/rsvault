@@ -20,8 +20,8 @@ pub use status::{State, VaultStatus, status};
 pub use switch::{OffResult, OnPlan, OnResult, check_on, off, on_vault_names, open_folder};
 
 use crate::Error;
-use crate::ipc::{self, OnVault, Request, Response};
 use crate::registry::{self, Registry, VaultEntry};
+use crate::windows::ipc::{self, OnVault, Request, Response};
 
 /// `%USERPROFILE%\vvault`: default folder for vault files and mount folders.
 pub fn default_folder() -> Result<PathBuf, Error> {

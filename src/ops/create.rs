@@ -8,9 +8,9 @@ use zeroize::Zeroizing;
 
 use super::default_folder;
 use crate::block::BLOCK_SIZE;
-use crate::mount;
 use crate::registry::{self, Registry, VaultEntry};
 use crate::vault::{self, Fill, KdfParams};
+use crate::windows::mount;
 use crate::{Error, ErrorKind};
 
 /// The longest password of a new vault, in bytes. JSON escapes a byte to at most six, so even the worst one leaves

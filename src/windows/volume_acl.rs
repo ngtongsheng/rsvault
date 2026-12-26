@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::hidden_process;
+use crate::windows::hidden_process;
 
 pub const SYSTEM: &str = "S-1-5-18";
 pub const ADMINISTRATORS: &str = "S-1-5-32-544";
@@ -326,7 +326,7 @@ mod tests {
     /// On a temp folder the test user owns: the format defaults go, and an existing file's inherited ACEs follow.
     #[test]
     fn restricts_a_folder_and_its_existing_files() {
-        let me = crate::storage::process_owner_sid(process::id()).unwrap();
+        let me = crate::windows::storage::process_owner_sid(process::id()).unwrap();
         let root = std::env::temp_dir().join(format!("vvault-test-{}-volume-acl", process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("sub")).unwrap();

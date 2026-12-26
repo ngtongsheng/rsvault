@@ -4,7 +4,7 @@ use std::io;
 use std::path::Path;
 use std::process::Command;
 
-use crate::hidden_process;
+use crate::windows::hidden_process;
 
 pub fn open(path: &Path) -> io::Result<()> {
     Command::new(hidden_process::system_program(hidden_process::EXPLORER)?)

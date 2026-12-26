@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use crate::block::BlockDevice;
-use crate::held_sector::HeldSector;
 use crate::iscsi;
 use crate::iscsi::chap::Chap;
 use crate::vault::EncryptedDevice;
+use crate::windows::held_sector::HeldSector;
 use zeroize::Zeroizing;
 
 /// Every target name of ours starts with this, those of earlier versions too.
