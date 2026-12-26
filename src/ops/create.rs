@@ -21,12 +21,19 @@ pub const MAX_NEW_PASSWORD: usize = 8 << 10;
 /// The smallest shared vault, in usable bytes. A Mac cannot push old blocks out of its cache on a much smaller disk,
 /// and then the vault does not turn on there.
 const MIN_SHARED_SIZE: u64 = 32 << 20;
+/// The largest one: its partition table counts sectors in 32 bits.
+const MAX_SHARED_SIZE: u64 = (2 << 40) - BLOCK_SIZE as u64;
 
 fn check_size(kind: VaultKind, size: u64) -> Result<(), Error> {
     if kind == VaultKind::Shared && size < MIN_SHARED_SIZE {
         return Err(Error::new(
             ErrorKind::Other,
             "a vault that opens on Windows and Mac has to be at least 32 MiB",
+        ));
+    }
+    if kind == VaultKind::Shared && size > MAX_SHARED_SIZE {
+        return Err(Error::other(
+            "a vault that opens on Windows and Mac has to be smaller than 2 TiB",
         ));
     }
     Ok(())
@@ -102,6 +109,7 @@ pub fn check_create(new: NewVault) -> Result<CreatePlan, Error> {
         ));
     }
     mount_folder::check_absent_or_empty_folder(&entry.mount)?;
+    platform::check_mount_folder(&entry.mount)?;
     Ok(CreatePlan {
         entry,
         size,
@@ -114,7 +122,7 @@ impl CreatePlan {
     /// error before announcing a long fill.
     pub fn create_parent_folder(&self) -> Result<(), Error> {
         if let Some(parent) = self.entry.file.parent() {
-            fs::create_dir_all(parent)?;
+            platform::create_folder(parent)?;
         }
         Ok(())
     }
@@ -162,7 +170,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_shared_vault_is_at_least_32_mib() {
+    fn a_shared_vault_has_32_mib_to_2_tib() {
+        assert!(check_size(VaultKind::Shared, 2 << 40).is_err());
+        check_size(VaultKind::Ntfs, 2 << 40).unwrap();
         check_size(VaultKind::Shared, 32 << 20).unwrap();
         assert!(check_size(VaultKind::Shared, (32 << 20) - 512).is_err());
         check_size(VaultKind::Ntfs, 8 << 20).unwrap();

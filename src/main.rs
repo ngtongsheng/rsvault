@@ -56,6 +56,8 @@ fn main() -> ExitCode {
         } => {
             return hidden(vvault::run_service(&group_sid, user_sid.as_deref()));
         }
+        #[cfg(target_os = "macos")]
+        Command::Serve => return hidden(vvault::serve()),
     };
     match outcome {
         Ok(outcome) => match output::print(&outcome, json) {

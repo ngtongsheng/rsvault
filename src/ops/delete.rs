@@ -82,6 +82,8 @@ impl VerifiedDelete {
         let mut off_message = None;
         if is_on {
             off_message = Some(platform::turn_off(&entry)?);
+        } else {
+            platform::clean_up(&entry)?;
         }
         if close_windows {
             platform::close_file_manager(&entry);

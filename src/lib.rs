@@ -17,6 +17,9 @@ mod windows;
 pub use error::{Error, ErrorKind};
 /// The service process the SCM starts.
 pub use platform::run_service;
+/// The process that serves one vault on a Mac.
+#[cfg(target_os = "macos")]
+pub use platform::serve;
 pub use registry::VaultEntry;
 
 #[cfg(target_os = "macos")]

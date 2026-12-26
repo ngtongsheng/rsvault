@@ -362,18 +362,43 @@ fn missing_name_with_closed_stdin_is_input_needed() {
     }
 }
 
-/// Turning a vault on needs the installed service on Windows and does not exist on a Mac yet.
+/// Real mounts are in `mac_mount.rs`. This is refused before anything is mounted.
 #[cfg(target_os = "macos")]
 #[test]
-fn on_says_that_it_is_not_available_yet_on_a_mac() {
-    let env = TempEnv::new("mac-on");
+fn a_mount_folder_that_others_can_reach_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let open = |folder: &std::path::Path, mode| {
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).expect("set the mode");
+    };
+    let env = TempEnv::new("mac-open-folder");
+    let shared = env.dir.join("shared");
+    fs::create_dir(&shared).expect("create a folder");
+    open(&shared, 0o755);
+    let mount = shared.join("photos").display().to_string();
+    let args = [CREATE_ARGS, &["--mount", &mount]].concat();
+    let message = assert_error_json(
+        &env.run_with_stdin(&args, &format!("{PASSWORD}\n")),
+        1,
+        "other",
+    );
+    assert!(message.contains("chmod 700"), "{message}");
+    assert!(!env.vault_file(NAME).exists());
+
+    // Vault makes its own folder closed. Opened later, it holds up `on`.
     drop(json_stdout(&env.create()));
+    let folder = env.dir.join("vvault");
+    let mode = fs::metadata(&folder)
+        .expect("the folder")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o700);
+    open(&folder, 0o755);
     let on = env.run_with_stdin(
         &["on", NAME, "--password-stdin", "--json"],
         &format!("{PASSWORD}\n"),
     );
     let message = assert_error_json(&on, 1, "other");
-    assert!(message.contains("not available yet"), "{message}");
+    assert!(message.contains("chmod 700"), "{message}");
     let status = json_stdout(&env.run(&["status", "--json"]));
     assert_eq!(status["vaults"][0]["state"], "off");
 }

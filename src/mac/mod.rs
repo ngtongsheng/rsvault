@@ -1,3 +1,20 @@
-//! What Vault does on a Mac.
+//! What Vault does on a Mac: one process per vault that is on serves the unlocked disk as one image file to the built-in
+//! NFS client, attaches it, and has the volume mounted where only its owner gets to it.
 
+mod commands;
+mod disk_file;
+mod disk_fs;
+mod exfat_metadata;
+mod guarded_disk;
+mod log;
+mod mount_guard;
+mod mount_listing;
+mod new_disk;
+mod opening;
+mod overlay;
 pub mod platform;
+mod private_folder;
+mod run_folder;
+mod server;
+mod server_client;
+mod system;

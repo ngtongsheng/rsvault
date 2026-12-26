@@ -1,7 +1,11 @@
-//! Puts the icon into `vvault-gui.exe`: writes a Windows resource file, which the MSVC linker takes as input.
+//! For Windows, puts the icon into `vvault-gui.exe`: writes a Windows resource file, which the MSVC linker takes as input.
 //! Done here so that no resource compiler or extra crate is needed.
+//!
+//! For macOS, builds the mount guard with the system's own compiler and puts it next to the programs.
 
-use std::{env, fs, path::PathBuf};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::{env, fs};
 
 const ICON: &str = "assets/vault.ico";
 const RT_ICON: u16 = 3;
@@ -9,11 +13,54 @@ const RT_GROUP_ICON: u16 = 14;
 /// Size of an image's entry in the `.ico` directory; the resource's entry ends in a 2-byte id instead of an offset.
 const ICO_ENTRY: usize = 16;
 
+const GUARD_SOURCE: &str = "src/mac/mount-guard.c";
+const GUARD: &str = "vvault-mount-guard";
+
 fn main() {
     // Of the target, not of the machine that builds.
-    if env::var_os("CARGO_CFG_WINDOWS").is_none() {
+    match env::var("CARGO_CFG_TARGET_OS").as_deref() {
+        Ok("windows") => add_icon(),
+        Ok("macos") => build_guard(),
+        _ => {}
+    }
+}
+
+fn build_guard() {
+    println!("cargo::rerun-if-changed={GUARD_SOURCE}");
+    // Checking the Mac code also works on Windows, where there is no such compiler.
+    if !cfg!(target_os = "macos") {
         return;
     }
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
+    let programs = out
+        .ancestors()
+        .find(|folder| folder.ends_with("build"))
+        .and_then(Path::parent)
+        .expect("OUT_DIR is in the build folder of the profile");
+    let guard = programs.join(GUARD);
+    let architecture = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("aarch64") => "arm64",
+        _ => "x86_64",
+    };
+    // A new file each time: macOS remembers the signature of a program by its file.
+    let new = out.join(GUARD);
+    let status = Command::new("/usr/bin/clang")
+        .args(["-arch", architecture, "-O2", "-Wall", "-Wextra", "-Werror"])
+        .args([
+            "-framework",
+            "DiskArbitration",
+            "-framework",
+            "CoreFoundation",
+        ])
+        .args(["-framework", "IOKit", GUARD_SOURCE, "-o"])
+        .arg(&new)
+        .status()
+        .expect("clang runs; install it with: xcode-select --install");
+    assert!(status.success(), "{GUARD_SOURCE} does not build");
+    fs::rename(&new, &guard).expect("put the mount guard next to the programs");
+}
+
+fn add_icon() {
     println!("cargo::rerun-if-changed={ICON}");
     let ico = fs::read(ICON).expect("read the icon");
     let images = usize::from(u16::from_le_bytes([ico[4], ico[5]]));

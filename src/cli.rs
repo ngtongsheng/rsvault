@@ -84,6 +84,10 @@ pub enum Command {
         #[arg(long)]
         user_sid: Option<String>,
     },
+    /// Internal: the process that serves one vault, started by `on`.
+    #[cfg(target_os = "macos")]
+    #[command(hide = true)]
+    Serve,
 }
 
 pub fn parse_drive(text: &str) -> Result<char, String> {

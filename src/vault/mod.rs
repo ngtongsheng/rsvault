@@ -307,6 +307,16 @@ impl EncryptedDevice {
         self.primary_header_damaged
     }
 
+    /// Whether nothing was ever written at `lba`: the file holds zeros there, as after `Fill::Sparse`, or encrypted zeros.
+    pub fn is_blank(&mut self, lba: u64) -> io::Result<bool> {
+        let mut sector = [0; BLOCK_SIZE];
+        let inner_lba = self.inner_lba(lba, BLOCK_SIZE)?;
+        self.inner.read_blocks(inner_lba, &mut sector)?;
+        let sparse = sector == [0; BLOCK_SIZE];
+        self.cipher.decrypt(lba, &mut sector);
+        Ok(sparse || sector == [0; BLOCK_SIZE])
+    }
+
     /// Maps a data LBA to the file, refusing ranges that would reach the backup header.
     fn inner_lba(&self, lba: u64, len: usize) -> io::Result<u64> {
         let blocks = (len / BLOCK_SIZE) as u64;

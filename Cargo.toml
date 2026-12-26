@@ -31,5 +31,9 @@ widestring = "1"
 windows-services = "0.101.0"
 wmi = { version = "0.18.4", default-features = false }
 
+# Serves the unlocked disk to macOS's own NFS client: no kernel extension.
+[target.'cfg(target_os = "macos")'.dependencies]
+fuser = { version = "0.23.0", features = ["experimental-macos-nfs"] }
+
 [lints.rust]
 unsafe_code = "forbid"

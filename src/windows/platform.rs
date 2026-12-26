@@ -1,7 +1,7 @@
 //! What `ops` and the vault list need from the system, on Windows. `mac/platform.rs` has the same functions.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use zeroize::Zeroizing;
 
@@ -34,6 +34,21 @@ pub fn app_dir() -> io::Result<PathBuf> {
 /// Where a vault appears when it is on: its folder or drive letter, ending in a backslash.
 pub fn access_path(entry: &VaultEntry) -> String {
     AccessPath::of(entry).display()
+}
+
+/// The folder of vault files.
+pub fn create_folder(path: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(path)
+}
+
+/// The service closes the volume itself, so a mount folder may be anywhere.
+pub fn check_mount_folder(_mount: &Path) -> Result<(), Error> {
+    Ok(())
+}
+
+/// The service cleans up when it starts.
+pub fn clean_up(_entry: &VaultEntry) -> Result<(), Error> {
+    Ok(())
 }
 
 /// Whether `entry` can turn on: the service runs and the mount folder is empty.
