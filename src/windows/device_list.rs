@@ -11,6 +11,7 @@ use crate::windows::volume_acl::{ADMINISTRATORS, SYSTEM, parse_dacl, sid_of};
 const FULL_ACCESS: u32 = 0x001f_01ff;
 /// Read, write, execute and delete, but not change the list.
 const MODIFY: u32 = 0x0013_01bf;
+pub const DELETE: u32 = 0x0001_0000;
 /// The list and nothing inherited, in the self-relative form.
 const DESCRIPTOR_FLAGS: u16 = 0x9004;
 const HEADER: usize = 20;
@@ -20,8 +21,9 @@ const HEADER: usize = 20;
 pub enum Access {
     /// SYSTEM, Administrators and the owner.
     Closed,
-    /// The owner alone, not even this service: shows whether Windows checks the list for paths.
-    OwnerAlone,
+    /// The same, but SYSTEM and Administrators may not delete. So this service is refused if it asks for that, which shows
+    /// whether Windows checks the list for paths. Without any access Windows could not take the disk offline again.
+    NoDelete,
 }
 
 fn sid_bytes(sid: &str) -> io::Result<Vec<u8>> {
@@ -48,14 +50,11 @@ fn size(bytes: usize) -> io::Result<u16> {
 
 /// The security descriptor for `owner` (a SID) as `reg.exe` takes binary data. Administrators own the device, as always.
 pub fn descriptor(access: Access, owner: &str) -> io::Result<String> {
-    let entries: &[(&str, u32)] = match access {
-        Access::Closed => &[
-            (SYSTEM, FULL_ACCESS),
-            (ADMINISTRATORS, FULL_ACCESS),
-            (owner, MODIFY),
-        ],
-        Access::OwnerAlone => &[(owner, MODIFY)],
+    let full = match access {
+        Access::Closed => FULL_ACCESS,
+        Access::NoDelete => FULL_ACCESS & !DELETE,
     };
+    let entries = [(SYSTEM, full), (ADMINISTRATORS, full), (owner, MODIFY)];
     let mut list = Vec::new();
     for (sid, rights) in entries {
         let sid = sid_bytes(sid)?;
@@ -135,8 +134,8 @@ mod tests {
         for (access, sddl) in [
             (Access::Closed, CLOSED),
             (
-                Access::OwnerAlone,
-                "O:BAG:SYD:P(A;;0x1301bf;;;S-1-5-21-1-2-3-1001)",
+                Access::NoDelete,
+                "O:BAG:SYD:P(A;;0x1e01ff;;;SY)(A;;0x1e01ff;;;BA)(A;;0x1301bf;;;S-1-5-21-1-2-3-1001)",
             ),
         ] {
             let script = format!(
@@ -161,6 +160,7 @@ mod tests {
             // What Windows puts on a volume by itself.
             "O:BAG:SYD:(A;;FX;;;WD)(A;;FX;;;RC)(A;;FA;;;SY)(A;;FA;;;BA)",
             "O:BAG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)",
+            "O:BAG:SYD:P(A;;0x1e01ff;;;SY)(A;;0x1e01ff;;;BA)(A;;0x1301bf;;;S-1-5-21-1-2-3-1001)",
             "O:BAG:SYD:P(A;;0x1301bf;;;S-1-5-21-1-2-3-1001)",
             "O:BAG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1301bf;;;S-1-5-21-1-2-3-1002)",
             "O:BAG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;S-1-5-21-1-2-3-1001)",

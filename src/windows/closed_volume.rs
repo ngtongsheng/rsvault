@@ -4,17 +4,18 @@
 //! opened. It does for a portable volume that got its list while it started, if the PC's settings say so
 //! (`new_volume_list`). So the volume is marked as portable, and its disk goes offline and online again. None of this is
 //! documented, and one Windows version already ignored the list although it read back right. So the volume first starts
-//! with a list that leaves out this service too, which must then be refused itself. Until both checks have passed, the
+//! with a list that keeps this service from deleting, which must then be refused when it asks for that. Until both checks have passed, the
 //! disk shows no filesystem (`hidden_volume`), so there is nothing to read.
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::block::BLOCK_SIZE;
-use crate::windows::device_list::{self, Access};
+use crate::windows::device_list::{self, Access, DELETE};
 use crate::windows::hidden_process;
 use crate::windows::hidden_volume::Marker;
 use crate::windows::new_volume_list::{NewVolumeList, Registry};
@@ -39,7 +40,7 @@ const ERROR_ACCESS_DENIED: i32 = 5;
 const ERROR_NO_SUCH_DEVICE: i32 = 433;
 const ERROR_UNRECOGNIZED_VOLUME: i32 = 1005;
 
-/// What this service gets when it opens a path on the hidden volume.
+/// What this service gets when it opens a path on the hidden volume to delete it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Answer {
     Refused,
@@ -60,7 +61,7 @@ fn close(volume: &impl Steps, owner: &str) -> io::Result<()> {
     let mut seen = Vec::new();
     for _ in 0..TRIES {
         volume.mark_portable()?;
-        volume.restart(Access::OwnerAlone)?;
+        volume.restart(Access::NoDelete)?;
         if volume.open_path()? != Answer::Refused {
             seen.push("Windows does not check the list for paths".to_owned());
             continue;
@@ -123,7 +124,6 @@ impl HiddenDisk<'_> {
     pub fn close(&self, marker: &Marker, owner: &str) -> io::Result<()> {
         let volume = Volume {
             hidden: self,
-            // Now, as the list for the owner alone keeps this service from looking.
             key: volume_key(marker)?,
             owner,
         };
@@ -168,7 +168,10 @@ struct Volume<'a> {
 impl Volume<'_> {
     /// `None` while the volume is not there.
     fn try_path(&self) -> io::Result<Option<Answer>> {
-        match File::open(self.hidden.volume.join(PROBE)) {
+        let opened = OpenOptions::new()
+            .access_mode(DELETE)
+            .open(self.hidden.volume.join(PROBE));
+        match opened {
             Ok(_) => Err(io::Error::other(
                 "the volume shows files before it is closed",
             )),
@@ -315,7 +318,7 @@ mod tests {
         }
         fn open_path(&self) -> io::Result<Answer> {
             Ok(match self.access.get() {
-                Some(Access::OwnerAlone) if self.checks_paths => Answer::Refused,
+                Some(Access::NoDelete) if self.checks_paths => Answer::Refused,
                 _ => Answer::LetThrough,
             })
         }
@@ -334,7 +337,7 @@ mod tests {
         close(&windows, OWNER).unwrap();
         assert_eq!(
             *windows.restarts.borrow(),
-            [Access::OwnerAlone, Access::Closed]
+            [Access::NoDelete, Access::Closed]
         );
     }
 
