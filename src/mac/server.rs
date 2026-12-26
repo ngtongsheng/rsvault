@@ -344,7 +344,7 @@ impl ServedDisk {
         let mut encrypted = vault::unlock(file, &password)?;
         drop(password);
         let damaged = encrypted.primary_header_damaged();
-        let never_formatted = encrypted.is_blank(0)?;
+        let never_formatted = encrypted.is_new()?;
         let disk = DiskFile::new(GuardedDisk::new(encrypted, never_formatted)?);
         let disk = self.disk.get_or_init(|| Mutex::new(disk));
 

@@ -54,13 +54,10 @@ enum VaultDisk {
 }
 
 impl VaultDisk {
-    fn new(mut device: EncryptedDevice) -> io::Result<Self> {
+    fn new(device: EncryptedDevice, is_new: bool) -> io::Result<Self> {
         Ok(match device.kind() {
             VaultKind::Ntfs => Self::Ntfs(HeldSector::new(device)),
-            VaultKind::Shared => {
-                let never_formatted = device.is_blank(0)?;
-                Self::Shared(Box::new(HiddenVolume::new(device, never_formatted)?))
-            }
+            VaultKind::Shared => Self::Shared(Box::new(HiddenVolume::new(device, is_new)?)),
         })
     }
 
@@ -222,6 +219,7 @@ impl SharedVolume {
 pub struct VaultServer {
     vault: ServedVault,
     kind: VaultKind,
+    is_new: bool,
     iqn: String,
     port: u16,
     chap: Chap,
@@ -231,12 +229,13 @@ pub struct VaultServer {
 
 impl VaultServer {
     /// Serves an unlocked vault under a fresh target name, on a loopback port that Windows picks: any account could hold
-    /// a fixed one.
-    pub fn start(device: EncryptedDevice) -> io::Result<Self> {
+    /// a fixed one. Refuses a vault that was used and has lost the start of its disk, before Windows gets to see it.
+    pub fn start(mut device: EncryptedDevice) -> io::Result<Self> {
+        let is_new = device.is_new()?;
         let listener = iscsi::bind_loopback(0)?;
         let port = listener.local_addr()?.port();
         let kind = device.kind();
-        let vault = ServedVault::new(VaultDisk::new(device)?);
+        let vault = ServedVault::new(VaultDisk::new(device, is_new)?);
         let stop = Arc::new(AtomicBool::new(false));
         let serial = new_target_id()?;
         let iqn = format!("{IQN_PREFIX}{serial}");
@@ -249,6 +248,7 @@ impl VaultServer {
         Ok(Self {
             vault,
             kind,
+            is_new,
             iqn,
             port,
             chap,
@@ -263,6 +263,11 @@ impl VaultServer {
 
     pub fn kind(&self) -> VaultKind {
         self.kind
+    }
+
+    /// Whether the vault had never been turned on. Only then may its disk be formatted.
+    pub fn is_new(&self) -> bool {
+        self.is_new
     }
 
     /// The volume of a shared vault; an error for any other.

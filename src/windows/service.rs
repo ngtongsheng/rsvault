@@ -276,7 +276,10 @@ impl Host {
         // First, so a vault that is on gets its own answer and not that its file is in use.
         let reservation = self.mounted.reserve(account, name)?;
         let (file, mount_point) = self.open_as_client(client, name, app_dir)?;
-        let device = vault::unlock(file, password)?;
+        let mut device = vault::unlock(file, password)?;
+        // `VaultServer::start` asks too. The first answer can take long for a big vault that an older version made with
+        // `--quick`, so not under the lock.
+        device.is_new()?;
         let primary_header_damaged = device.primary_header_damaged();
         // Impersonation has ended: the iSCSI target and the mount need SYSTEM. The mount folder stays held
         // from the client's check until attach returns, so the path SYSTEM mounts on is the one checked.

@@ -335,6 +335,18 @@ fn closed_volume(
     Ok((partition, volume))
 }
 
+/// Whether the disk has to be formatted: Windows finds no partition table, and the vault was never turned on. A used vault
+/// without one is damaged, and formatting it would take the names and places of its files.
+fn needs_format(is_new: bool, partition_style: u16) -> io::Result<bool> {
+    match (partition_style == PARTITION_STYLE_RAW, is_new) {
+        (true, false) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Windows finds no partition table on the disk in this vault, which was used before; it was not formatted",
+        )),
+        (raw, _) => Ok(raw),
+    }
+}
+
 /// Formats a new vault's disk and returns it reconnected, with nothing on it that another account left there.
 ///
 /// Until `closed_volume` every local account can open the new volume by its GUID path, and a handle opened then keeps
@@ -395,7 +407,7 @@ fn attach_ntfs(
     let storage = Storage::connect()?;
     let _automount = crate::windows::automount::AutomountGuard::disable()?;
     let mut disk = connect_disk(&storage, server)?;
-    if disk.partition_style == PARTITION_STYLE_RAW {
+    if needs_format(server.is_new(), disk.partition_style)? {
         disk = format_new_vault(&storage, server, &disk, label, &want, owner)?;
     }
     // Before the folder or drive path exists.
@@ -617,6 +629,32 @@ mod tests {
         refuse_shared(&server).unwrap();
         server.stop().unwrap();
         fs::remove_file(ntfs).unwrap();
+    }
+
+    #[test]
+    fn rm_04_only_a_new_vault_is_formatted() {
+        const MBR: u16 = 1;
+        assert!(needs_format(true, PARTITION_STYLE_RAW).unwrap());
+        assert!(!needs_format(false, MBR).unwrap());
+        needs_format(false, PARTITION_STYLE_RAW).unwrap_err();
+    }
+
+    /// Refused by the server, so Windows never sees the disk.
+    #[test]
+    fn rm_04_a_damaged_used_vault_is_not_served() {
+        use crate::block::{BLOCK_SIZE, BlockDevice};
+        use crate::windows::server::tests::{new_vault_of, unlock};
+        for kind in [VaultKind::Ntfs, VaultKind::Shared] {
+            let path = new_vault_of("damaged", kind, 4096);
+            let mut device = unlock(&path);
+            device.write_blocks(0, &[0x41; BLOCK_SIZE]).unwrap();
+            drop(device);
+            let before = fs::read(&path).unwrap();
+            let error = VaultServer::start(unlock(&path)).err().unwrap();
+            assert!(error.to_string().contains("nothing was changed"), "{error}");
+            assert!(fs::read(&path).unwrap() == before);
+            fs::remove_file(path).unwrap();
+        }
     }
 
     fn junction(link: &Path, target: &Path) {

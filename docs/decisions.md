@@ -378,3 +378,23 @@ account copied there does not turn vaults on for another account.
 
 Rejected: comparing a hash or signature built into `vvault`. Whoever can change the helper can change `vvault` next to
 it.
+
+## 2026-12-26 · only a new vault is formatted
+Up to v0.4.1 a vault whose first data sector was lost could be taken for a new one: `on` then formatted it, and the names
+and places of its files were gone. This held for NTFS vaults, where Windows' answer "no partition table" was enough, and
+for shared vaults, which no release has made yet. Found by reading the code (RM-04 in `docs/redteam-mac.md`); no real case
+is known.
+
+Now "new" is something damage cannot make: `create` writes encrypted zeros to the first data sector, also with `--quick`.
+The table in `docs/format.md` has every case. The answer comes from the vault file before the system sees the disk, and the
+NTFS path refuses a disk without a partition table unless the vault is new.
+
+- Vaults of all releases open as before. One made with `--quick` and never turned on is known by a data area of zeros
+  only. Reading that takes a moment for a big one, once.
+- A `--quick` vault whose first `on` was interrupted by an older version is refused. It cannot be told from a damaged one
+  and holds no files.
+- An older version still formats a damaged vault. Only an update helps.
+- An old copy of the first sector, from before the first `on`, under newer data still reads as new.
+
+Rejected: a mark in the header, as that needs a new format version. Looking only at the start of the data area, as damage
+can take all of it.

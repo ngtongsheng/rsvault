@@ -4,6 +4,7 @@
 mod crypto;
 mod header;
 mod inspect;
+mod new_vault;
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -90,20 +91,30 @@ impl From<io::Error> for VaultError {
 pub enum Fill {
     /// Encrypted zero sectors, so unused space looks like written data.
     Random,
-    /// Nothing written: fast, but unused sectors read as zeros on disk.
+    /// Only the first sector, which marks the vault as new. Fast, but unused sectors read as zeros on disk.
     Sparse,
 }
 
 /// Multiple of the sector size, large enough that per-write overhead does not matter.
 const FILL_CHUNK_LEN: usize = 4 << 20;
 
-fn fill_data_area(file: &mut File, cipher: &SectorCipher, data_sectors: u64) -> io::Result<()> {
+/// Writes encrypted zeros: to every data sector, or for `Fill::Sparse` to the first.
+fn fill_data_area(
+    file: &mut (impl Write + Seek),
+    cipher: &SectorCipher,
+    data_sectors: u64,
+    fill: Fill,
+) -> io::Result<()> {
+    let to_fill = match fill {
+        Fill::Random => data_sectors,
+        Fill::Sparse => 1,
+    };
     let chunk_sectors = (FILL_CHUNK_LEN / BLOCK_SIZE) as u64;
     let mut buf = vec![0; FILL_CHUNK_LEN];
     file.seek(SeekFrom::Start(DATA_OFFSET))?;
     let mut sector = 0;
-    while sector < data_sectors {
-        let sectors = chunk_sectors.min(data_sectors - sector);
+    while sector < to_fill {
+        let sectors = chunk_sectors.min(to_fill - sector);
         let chunk = &mut buf[..sectors as usize * BLOCK_SIZE];
         chunk.fill(0);
         cipher.encrypt(sector, chunk);
@@ -156,17 +167,11 @@ pub fn create(
     )?;
 
     let encoded = header.encode();
-    let cipher = if fill == Fill::Random {
-        Some(SectorCipher::new(&master)?)
-    } else {
-        None
-    };
+    let cipher = SectorCipher::new(&master)?;
     let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
     let written = (|| {
         file.set_len(file_len)?;
-        if let Some(cipher) = &cipher {
-            fill_data_area(&mut file, cipher, data_sectors)?;
-        }
+        fill_data_area(&mut file, &cipher, data_sectors, fill)?;
         // Headers go last, so an interrupted fill does not leave a file that unlocks.
         file.seek(SeekFrom::Start(0))?;
         file.write_all(&encoded)?;
@@ -289,15 +294,15 @@ pub fn usable_bytes(file_len: u64) -> Option<u64> {
 }
 
 /// Plaintext view of an unlocked vault's data area. LBA 0 is the first data sector.
-pub struct EncryptedDevice {
-    inner: FileDevice,
+pub struct EncryptedDevice<D = FileDevice> {
+    inner: D,
     cipher: SectorCipher,
     data_sectors: u64,
     kind: VaultKind,
     primary_header_damaged: bool,
 }
 
-impl EncryptedDevice {
+impl<D: BlockDevice> EncryptedDevice<D> {
     /// Which filesystem the disk holds, or gets when it is formatted.
     pub fn kind(&self) -> VaultKind {
         self.kind
@@ -306,16 +311,6 @@ impl EncryptedDevice {
     /// True when the primary header did not open and the backup did. Unlock does not rewrite the primary.
     pub fn primary_header_damaged(&self) -> bool {
         self.primary_header_damaged
-    }
-
-    /// Whether nothing was ever written at `lba`: the file holds zeros there, as after `Fill::Sparse`, or encrypted zeros.
-    pub fn is_blank(&mut self, lba: u64) -> io::Result<bool> {
-        let mut sector = [0; BLOCK_SIZE];
-        let inner_lba = self.inner_lba(lba, BLOCK_SIZE)?;
-        self.inner.read_blocks(inner_lba, &mut sector)?;
-        let sparse = sector == [0; BLOCK_SIZE];
-        self.cipher.decrypt(lba, &mut sector);
-        Ok(sparse || sector == [0; BLOCK_SIZE])
     }
 
     /// Maps a data LBA to the file, refusing ranges that would reach the backup header.
@@ -337,7 +332,7 @@ impl EncryptedDevice {
     }
 }
 
-impl BlockDevice for EncryptedDevice {
+impl<D: BlockDevice> BlockDevice for EncryptedDevice<D> {
     fn block_count(&self) -> u64 {
         self.data_sectors
     }

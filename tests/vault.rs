@@ -242,15 +242,17 @@ fn random_fill_covers_every_data_sector() {
 }
 
 #[test]
-fn sparse_create_leaves_data_sectors_zero() {
+fn sparse_create_writes_only_the_first_data_sector() {
     let vault = TempVault::create_filled("fill-sparse", SECTORS, TEST_KDF, Fill::Sparse);
     let raw = fs::read(&vault.0).unwrap();
-    assert!(
-        raw[DATA_OFFSET..backup_offset(&raw)]
-            .iter()
-            .all(|&b| b == 0)
-    );
-    assert!(vault.unlock(PASSWORD).is_ok());
+    let (first, rest) = raw[DATA_OFFSET..backup_offset(&raw)].split_at(BLOCK_SIZE);
+    assert!(first.iter().any(|&b| b != 0));
+    assert!(rest.iter().all(|&b| b == 0));
+    // Encrypted zeros: a release up to v0.4.1 takes that for a new vault too.
+    let mut device = vault.unlock(PASSWORD).unwrap();
+    let mut read = vec![0xff; BLOCK_SIZE];
+    device.read_blocks(0, &mut read).unwrap();
+    assert_eq!(read, [0; BLOCK_SIZE]);
 }
 
 #[test]

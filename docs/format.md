@@ -115,5 +115,21 @@ Before running Argon2id, unlock rejects parameters outside m_cost <= 256 MiB, 1 
 - No integrity on data sectors (XTS property, same as VeraCrypt and BitLocker): an attacker with write access can
   randomise or roll back a sector without detection.
 - `create` fills the data area with encrypted zero sectors (same key and tweaks as normal writes), so an observer
-  sees the vault size but cannot tell which sectors were never written. `create --quick` skips the fill: never
-  written sectors are then zeros on disk and distinguishable.
+  sees the vault size but cannot tell which sectors were never written. `create --quick` fills only sector 0: the
+  other sectors are zeros on disk until they are written, and distinguishable.
+
+### New, used or damaged
+
+`on` formats a vault only when sector 0 says that it is new. The first `on` writes the partition table to sector 0 as its
+last step, so a first format that was interrupted leaves a new vault.
+
+| Sector 0 | Means | `on` |
+|---|---|---|
+| decrypts to zeros | new; every `create` writes this | formats |
+| zeros in the file, and so is the whole data area | new, made with `--quick` by v0.4.1 or older | writes encrypted zeros to sector 0, then formats |
+| zeros in the file, but something else is not | damaged | refuses, changes nothing |
+| decrypts to a sector that ends in `55 AA` | used | opens |
+| anything else | damaged | refuses, changes nothing |
+
+A `--quick` vault whose first format was interrupted by v0.4.1 or older looks like the third row and is refused. It never
+held files, so it can be deleted and created again.

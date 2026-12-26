@@ -42,9 +42,10 @@ away. The rest are ways to disturb the owner.
 - **Evidence.** By reading only. The run was not permitted in the review's environment, so there is no script yet.
 - **Why high.** Damage to 512 bytes, which a partition table rebuild would repair, becomes the loss of all file names
   and places, and nobody is asked.
-- **How to fix.** Decide by something that is authenticated or cannot vanish: a "formatted" mark in the header, or
-  require that the whole start of the data area (partition table, boot regions, first tables) is blank, and refuse
-  otherwise. Add a test with a used vault whose first sector is zero.
+- **Fixed.** "New" is now encrypted zeros in the first data sector, which `create` always writes and damage cannot make;
+  zeros in the file count only when the whole data area is zero. All else without a partition table is refused before
+  the system sees the disk, for NTFS vaults too, and the file stays as it is (`docs/format.md`, "New, used or damaged").
+  Tests `rm_04_*` in `src/vault/new_vault.rs`, on a disk in memory, and in `src/windows/mount.rs`. Not run on a real mount.
 
 ### RM-05 · Medium · Vault file replaced while on
 
