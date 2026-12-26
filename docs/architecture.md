@@ -317,6 +317,28 @@ path, but the numbers have not been measured again. Details and method are in [b
 Unlock with the default Argon2id costs took a median of 340 ms. The target serves one command at a time per
 connection; that is the obvious place to look if throughput needs to go up.
 
+## A shared vault on Windows
+
+A shared vault is exFAT, so that a Mac reads it too. exFAT has no access lists, and Windows lets every account at a new
+volume from its first moment. So `on` differs from the NTFS path (`src/windows/shared_mount.rs`), and neither path takes a
+vault of the other kind:
+
+1. The partition's first sector reads as a random marker instead of an exFAT volume (`hidden_volume.rs`). By the marker the
+   service finds its own volume, and there are no files to open yet.
+2. The service marks the volume as portable and restarts its disk, twice. A portable volume gets its access list from a
+   setting of the whole PC while it starts (`new_volume_list.rs`). The service sets mark and list only for this moment
+   and keeps the old values in a file, so they are also put back after a crash. A mark that stays would open the raw
+   volume of the next NTFS vault, as Windows uses a volume's registry key again.
+3. The first start has a list that keeps the service itself from deleting. It asks for that on a path and must be
+   refused, as some Windows versions show the right list and do not check it for paths. The second start has the real list:
+   the owner, SYSTEM and Administrators. The service reads it back (`closed_volume.rs`).
+4. Only then the first sector shows, and Windows looks for the filesystem again. A vault that was never turned on is
+   formatted now, inside the closed volume. The folder or drive letter comes last.
+
+If a check fails, it starts again, five times in all, and then the vault stays off. Windows can lose the connection and
+log in again, for example after sleep. Each login hides the first sector again. The service then checks the volume, closes it
+again if it is a new one, and turns the vault off if it cannot.
+
 ## On a Mac
 
 Mac vaults are exFAT, which Windows can read too. There is no service and nothing runs as root. `on` starts one process
