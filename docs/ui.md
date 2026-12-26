@@ -103,13 +103,14 @@ ui.add(StepBar::new(step, STEPS));
 
 | Component | What it is for, and when to use it |
 |---|---|
-| `TitleBar` | The top of a window without an OS frame. You act on a drag or a button. |
+| `TitleBar` | The top of a window without an OS frame, buttons on the right or, with `leading`, on the left. You act on a drag or a button. |
 | `Dialog` | One task over the screen: title, scrolling body, optional strip, two buttons. Enter and Escape included. |
 | `PageTitle` | A screen's headline, with a status line; `large` for a screen about one name. |
 | `InfoRow` | A fact as label and value. Stack rows without a gap; keep values short. |
 
 ```rust
-let bar = TitleBar::new().button((), IconButton::new(Icon::Close, "Close"));
+let bar = TitleBar::new().leading((), IconButton::new(Icon::Close, "Close"));
+let bar = bar.button((), IconButton::new(Icon::Info, "About"));
 if let Some(TitleBarEvent::Picked(())) = bar.show(ui) { close(); }
 let dialog = Dialog::new("New item", "Cancel", "Create").strip(StepBar::new(1, 3));
 let event = dialog.show(ui, |ui| { Dialog::error(ui, error.as_deref()); Some(ui.add(TextField::new("Name", &mut name))) });

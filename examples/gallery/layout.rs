@@ -60,6 +60,10 @@ impl Screens {
     fn title_bar(&mut self, ui: &mut Ui) {
         let close = IconButton::new(Icon::Close, "Close window").tone(Tone::Danger);
         let event = TitleBar::new()
+            .leading(
+                "Picked: folder",
+                IconButton::new(Icon::Folder, "Open a file"),
+            )
             .button("Picked: about", IconButton::new(Icon::Info, "About"))
             .button(
                 "Picked: minimize",
