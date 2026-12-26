@@ -15,7 +15,10 @@ permissions:
 jobs:
   shared:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
+    env:
+      # Names in the stacks of a service that hangs.
+      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
     # Several machines, as a race or a hang can show on one only.
     strategy:
       fail-fast: false
@@ -45,17 +48,16 @@ jobs:
           retention-days: 7
       # The same build in both roles: only the fixed one has to be safe, and the cases run twice.
       - name: Attack cases
-        timeout-minutes: 30
+        timeout-minutes: 50
         shell: pwsh
         run: |
           $msi = (Get-ChildItem target/wix/*.msi)[0].FullName
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/redteam/run-elevated.ps1 -BaselineMsi $msi -FixedMsi $msi
-      - name: State after a failure
-        if: failure()
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/redteam/watch-run.ps1 -Msi $msi -Evidence "$env:RUNNER_TEMP\evidence"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
         timeout-minutes: 5
-        shell: pwsh
-        run: |
-          Get-Content "$env:ProgramFiles\vvault\service\service.log" -Tail 60 -ErrorAction SilentlyContinue
-          Get-Process | Where-Object { $_.Name -in 'vvault', 'powershell', 'reg', 'fsutil', 'msiexec' } | Format-Table Id, Name, StartTime, CPU
-          Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = (Get-Date).AddMinutes(-40) } -ErrorAction SilentlyContinue |
-            Where-Object { $_.ProviderName -match 'iScsi|disk|exFAT|Ntfs|volmgr|Service Control' } | Select-Object -First 60 TimeCreated, ProviderName, Id, Message | Format-Table -Wrap
+        with:
+          name: evidence-${{ matrix.machine }}
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: ignore
+          retention-days: 7

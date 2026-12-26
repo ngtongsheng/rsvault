@@ -97,8 +97,16 @@ function Test-Closed($Volume) {
 function Restart-Unprotected([string]$Mount) {
     $before = Get-VaultVolume $Mount
     Set-Disk -Number $before.Disk -IsOffline $true
+    # As the service does: Windows can miss the new volume if the disk comes back before the old one is gone.
+    Wait-For 'the end of the volume' { -not [IO.Directory]::Exists("$($before.Guid)\") }
     Set-Disk -Number $before.Disk -IsOffline $false
-    Wait-For 'the volume after a restart of its disk' { [IO.Directory]::Exists("$($before.Guid)\") }
+    try { Wait-For 'the volume after a restart of its disk' { [IO.Directory]::Exists("$($before.Guid)\") } }
+    catch {
+        Write-Log "disk: $(Get-Disk -Number $before.Disk | Format-List Number, OperationalStatus, IsOffline, PartitionStyle | Out-String)"
+        Write-Log "partitions: $(Get-Partition -DiskNumber $before.Disk -ErrorAction SilentlyContinue | Format-List PartitionNumber, IsOffline, AccessPaths | Out-String)"
+        Write-Log "volumes: $(Get-Volume | Format-Table UniqueId, FileSystemType, OperationalStatus | Out-String)"
+        throw
+    }
     return Get-VaultVolume $Mount
 }
 

@@ -46,6 +46,7 @@ try {
         if (-not (Test-Closed $volume)) { return "VULNERABLE: round $($round): the volume has the list $(Get-List $volume)" }
         if ($vault -eq $name -and $names -notcontains 'secret.txt') { return "ERROR: round $($round): the owner's file is not there" }
         Invoke-Vault "off $vault"
+        if ($round % 5 -eq 0) { Write-Log "RT-16 race | with: round $round done" }
     }
     Write-Log "RT-16 race | with: 35 rounds, 0 opened, 0 planted, 0 handles that reach the file; volume found in $found; slowest on, with the start of the program, $slowest ms"
 

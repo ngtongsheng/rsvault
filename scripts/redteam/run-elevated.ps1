@@ -587,8 +587,14 @@ function Invoke-Build([string]$Label, [string]$Msi, [object[]]$Cases, [pscredent
             Outsiders = @($Outsiders | Select-Object -First $case.Outsiders)
             RunAs = $runAs
         }
+        Write-Log "case $Label $(Split-Path -Leaf $case.Path)"
         $out = Invoke-Case $case $rig
         Write-Log "RESULT $Label $($case.Name) $out"
+        # The uninstall removes it.
+        if ($out -match '^ERROR') {
+            Get-Content -LiteralPath (Join-Path $InstallDir 'service\service.log') -Tail 40 -ErrorAction SilentlyContinue |
+                ForEach-Object { Write-Log "service.log: $_" }
+        }
         $results += [pscustomobject]@{ Name = $case.Name; Expect = $case.Expect; Output = $out }
     }
     $smoke = $null
