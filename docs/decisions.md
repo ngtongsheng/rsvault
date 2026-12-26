@@ -338,15 +338,21 @@ Windows Server 2025 (build 26100.34034), not on a Windows 11 PC, which is still 
   existing case RT-08 found it. The mark is now taken back like the two settings, after a crash too, and before any vault
   turns on.
 
-**Results** (`scripts/redteam/cases/RT-16-*.ps1`, everything twice)
+**Results** (`scripts/redteam/cases/RT-16-*.ps1`, eight passes on four hosted machines)
 - 25 attacks each by another member and by an outsider: all access denied. Without the protection 19 of 19 path attacks
   worked. The disk itself still opens without data access, so its existence and size show.
-- Race while a vault turns on: 0 of 70 rounds opened or planted a file, the attacker found the volume in all 70. Without
-  the protection 20 of 20.
-- Lost connection: 10 of 10 gave the attacker nothing and the owner went on working. Windows kept the closed volume each
-  time. In 2 more an administrator had opened the volume before: the service closed it and older handles died.
+- Race while a vault turns on: 0 of 280 rounds opened or planted a file, the attacker found the volume in all of them.
+  Without the protection 70 of 70.
+- Lost connection: 40 of 40 gave the attacker nothing and the owner went on working. Windows kept the closed volume each
+  time. In 8 more an administrator had opened the volume before: the service closed it and older handles died.
 - Killing the service in between: the settings and the mark were back after its next start.
 - Files made on a Mac had the right hashes on Windows, and the other way round.
+
+**Not explained**
+- A fifth machine with the same code did not finish the cases in 40 minutes, where the others took 15. It was cancelled and
+  left no log, so it is not known whether the product, the test or the machine hung.
+- In one of the eight passes the volume did not come back within 60 s after the test, not the service, had restarted its
+  disk. The race without the protection has no numbers from that pass. If it happens to the service, the vault stays off.
 
 **Limits, for the docs**
 - An administrator who takes the disk offline and online opens the volume to every account until the next `on` or login.
