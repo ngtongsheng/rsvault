@@ -109,8 +109,8 @@ What stays open is in [debt.md](debt.md) with its reason. The findings below des
 - **How to fix.** The refusal cannot be prevented. Let the error name who refused, and have the guard take only a full
   path in a folder of its own account.
 - **Fixed for Vault's guard.** It takes only a full path in a run folder of its own account. Test `rm_08_*` in
-  `src/mac/mount_guard.rs` and `16`. An account that writes a program of its own can still refuse; macOS does not say who
-  did, so the error only says that somebody may.
+  `src/mac/mount_guard.rs` and `16`. An account that writes a program of its own can still refuse. No public
+  call of macOS names it, so the error only says that somebody may.
 
 ### RM-09 · Low · A named pipe in place of a vault file
 
