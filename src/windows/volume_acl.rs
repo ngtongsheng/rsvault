@@ -105,7 +105,7 @@ pub fn read_sddl(path: &Path) -> io::Result<String> {
 }
 
 /// The DACL flags and ACE strings of an SDDL string; `None` if there is no DACL or it does not parse.
-fn parse_dacl(sddl: &str) -> Option<(&str, Vec<&str>)> {
+pub fn parse_dacl(sddl: &str) -> Option<(&str, Vec<&str>)> {
     let dacl = sddl.split_once("D:")?.1.split("S:").next()?;
     let (flags, mut rest) = dacl.split_at(dacl.find('(').unwrap_or(dacl.len()));
     let mut aces = Vec::new();
@@ -119,7 +119,7 @@ fn parse_dacl(sddl: &str) -> Option<(&str, Vec<&str>)> {
 
 /// The SID a trustee names. Windows prints the machine's built-in Administrator (RID 500) as the alias `LA`
 /// instead of its SID, so `LA` is `owner` when the owner is that account, and unknown otherwise.
-fn sid_of<'a>(trustee: &'a str, owner: &'a str) -> Option<&'a str> {
+pub fn sid_of<'a>(trustee: &'a str, owner: &'a str) -> Option<&'a str> {
     if trustee.starts_with("S-1-") {
         return Some(trustee);
     }

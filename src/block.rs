@@ -15,6 +15,10 @@ pub trait BlockDevice {
     /// Writes `buf` (a whole number of blocks) starting at `lba`.
     fn write_blocks(&mut self, lba: u64, buf: &[u8]) -> io::Result<()>;
     fn flush(&mut self) -> io::Result<()>;
+    /// An initiator has logged in and has not sent a command yet. An error ends its connection.
+    fn logged_in(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// A plain backing file; its length is the disk size.

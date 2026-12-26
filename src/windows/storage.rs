@@ -534,8 +534,16 @@ impl Storage {
     }
 
     pub fn format_ntfs(&self, volume: &Volume, label: &str) -> io::Result<()> {
+        self.format(volume, "NTFS", label)
+    }
+
+    pub fn format_exfat(&self, volume: &Volume, label: &str) -> io::Result<()> {
+        self.format(volume, "exFAT", label)
+    }
+
+    fn format(&self, volume: &Volume, file_system: &'static str, label: &str) -> io::Result<()> {
         let params = FormatVolume {
-            file_system: "NTFS",
+            file_system,
             file_system_label: label,
         };
         invoke::<Volume>(&self.wmi, "MSFT_Volume", &volume.path, "Format", params)

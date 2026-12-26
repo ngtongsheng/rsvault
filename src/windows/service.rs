@@ -22,15 +22,16 @@ use interprocess::os::windows::named_pipe::{PipeListener, PipeListenerOptions, p
 use windows_services::{Command as ServiceCommand, Service};
 
 use crate::ops::{OnVault, WARNING_MARK};
-use crate::registry::Registry;
+use crate::registry;
 use crate::vault;
 use crate::windows::attachments::{Attachments, InUse};
 use crate::windows::client_account;
 use crate::windows::ipc::{self, Client, Request, Response};
 use crate::windows::mount::{self, MountPoint};
 use crate::windows::mounted_vaults::{self, MountedVaults, VaultKey};
+use crate::windows::new_volume_list::{NewVolumeList, Registry};
 use crate::windows::portal_list::PortalList;
-use crate::windows::server::VaultServer;
+use crate::windows::server::{SharedVolume, VaultServer};
 use crate::windows::service_log::ServiceLog;
 use crate::windows::storage;
 use crate::{Error, ErrorKind};
@@ -82,6 +83,7 @@ pub fn run(group_sid: &str, user_sid: Option<&str>) -> io::Result<()> {
         mounted: MountedVaults::new(),
         attachments: Mutex::new(Attachments::new(
             PortalList::new(private.join("portals")),
+            NewVolumeList::new(Registry, private.join("new-volume-list")),
             log,
         )),
     });
@@ -99,6 +101,9 @@ pub fn run(group_sid: &str, user_sid: Option<&str>) -> io::Result<()> {
             ServiceCommand::Start => {
                 if let Some(listener) = listener.take() {
                     host.log("started");
+                    if let Err(e) = host.attachments().put_back_settings() {
+                        host.log(&format!("the setting for new volumes is not back: {e}"));
+                    }
                     let host = Arc::clone(&host);
                     thread::spawn(move || host.accept(&listener));
                 }
@@ -147,7 +152,7 @@ impl Host {
         }
     }
 
-    fn serve(&self, client: &Client) {
+    fn serve(self: &Arc<Self>, client: &Client) {
         let pid = client
             .client_process_id()
             .map_or_else(|_| "?".to_owned(), |pid| pid.to_string());
@@ -177,7 +182,11 @@ impl Host {
     }
 
     /// Authenticates and validates one request, then runs it.
-    fn checked_request(&self, client: &Client, request: Request) -> Result<Response, Error> {
+    fn checked_request(
+        self: &Arc<Self>,
+        client: &Client,
+        request: Request,
+    ) -> Result<Response, Error> {
         if !self.is_allowed_user(client)? {
             return Err(Error::new(
                 ErrorKind::Other,
@@ -217,7 +226,7 @@ impl Host {
         Ok(visible)
     }
 
-    fn handle(&self, client: &Client, account: &str, request: Request) -> Response {
+    fn handle(self: &Arc<Self>, client: &Client, account: &str, request: Request) -> Response {
         let (what, outcome): (String, Result<Response, Error>) = match &request {
             Request::On {
                 name,
@@ -257,7 +266,7 @@ impl Host {
     /// Returns the message for the user, with a warning when only the backup header opened. Only the attach runs under
     /// a lock that other accounts' requests need.
     fn on(
-        &self,
+        self: &Arc<Self>,
         client: &Client,
         account: &str,
         name: &str,
@@ -285,7 +294,13 @@ impl Host {
                 return Err(e.into());
             }
         };
+        // Fails for an NTFS vault, which protects its files itself.
+        let shared = server.shared_volume().ok();
         reservation.fill(Mounted { server, volume });
+        if let Some(shared) = shared {
+            let (host, account, name) = (Arc::clone(self), account.to_owned(), name.to_owned());
+            thread::spawn(move || host.keep_closed(&VaultKey { account, name }, &shared));
+        }
         let mut message = format!("{name} is on at {}", mount_point.access_path().display());
         if primary_header_damaged {
             message.push_str(WARNING_MARK);
@@ -295,6 +310,34 @@ impl Host {
             );
         }
         Ok(message)
+    }
+
+    /// Closes the volume of a shared vault again whenever the initiator logs in again, until the vault is off. If that
+    /// fails, turns the vault off: its volume shows no files by then.
+    fn keep_closed(&self, key: &VaultKey, shared: &SharedVolume) {
+        let name = &key.name;
+        while shared.wait_until_hidden() {
+            let attachments = self.attachments();
+            // Turned off while this waited for the lock.
+            if shared.marker().is_err() {
+                return;
+            }
+            let Err(e) = attachments.close_again(shared, &key.account) else {
+                self.log(&format!("{name}: connected again and closed"));
+                continue;
+            };
+            self.log(&format!(
+                "{name}: connected again, not closed, so it goes off: {e}"
+            ));
+            if let Err(e) = attachments.detach(shared.iqn(), shared.port()) {
+                self.log(&format!("off {name}: detach: {e}"));
+            }
+            if let Some(Mounted { server, .. }) = self.mounted.remove(key)
+                && let Err(e) = server.stop()
+            {
+                self.log(&format!("off {name}: {e}"));
+            }
+        }
     }
 
     /// Reads the client's vault entry from its own app dir, opens its file and checks its mount folder
@@ -307,7 +350,7 @@ impl Host {
         app_dir: &Path,
     ) -> Result<(File, MountPoint), Error> {
         let _as_client = client.impersonate_client()?;
-        let registry = Registry::load_from(app_dir)?;
+        let registry = registry::Registry::load_from(app_dir)?;
         let entry = registry.get(name)?.clone();
         let file = open_vault_file(&entry.file)
             .map_err(|e| Error::other(format!("vault file {}: {e}", entry.file.display())))?;

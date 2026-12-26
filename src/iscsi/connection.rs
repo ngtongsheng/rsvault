@@ -108,6 +108,7 @@ impl<R: Read, W: Write, D: BlockDevice> Connection<R, W, D> {
         };
         if session_type == SessionType::Normal {
             on_authenticated(&mut self.reader)?;
+            self.device().logged_in()?;
         }
         loop {
             let pdu = match self.next_pdu() {

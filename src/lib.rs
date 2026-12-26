@@ -9,6 +9,7 @@ mod mac;
 mod mount_folder;
 pub mod ops;
 mod registry;
+mod shared_disk;
 pub mod ui;
 pub mod vault;
 #[cfg(windows)]

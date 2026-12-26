@@ -9,7 +9,6 @@ mod guarded_disk;
 mod log;
 mod mount_guard;
 mod mount_listing;
-mod new_disk;
 mod opening;
 mod overlay;
 pub mod platform;
@@ -18,3 +17,5 @@ mod run_folder;
 mod server;
 mod server_client;
 mod system;
+
+use crate::shared_disk as new_disk;

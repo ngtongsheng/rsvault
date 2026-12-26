@@ -1,4 +1,4 @@
-//! The disk of a vault that was never turned on: a partition table that Windows and macOS read, and the volume's name.
+//! The disk of a shared vault, the same on Windows and macOS: its partition table and the volume's name.
 
 use std::io;
 use std::ops::Range;
@@ -23,7 +23,9 @@ pub fn partition_table(sectors: u64) -> io::Result<[u8; BLOCK_SIZE]> {
     let length = sectors
         .checked_sub(u64::from(PARTITION_START + UNUSED_END))
         .and_then(|length| u32::try_from(length).ok())
-        .ok_or_else(|| io::Error::other("the vault is too small or too large for a Mac"))?;
+        .ok_or_else(|| {
+            io::Error::other("the vault is too small or too large to open on Windows and Mac")
+        })?;
     let mut table = [0; BLOCK_SIZE];
     // Tells the disk from others with the same table.
     let signature = getrandom::u32().map_err(io::Error::other)?;
@@ -68,7 +70,7 @@ pub fn only_partition(disk: &mut impl BlockDevice) -> io::Result<Range<u64>> {
     }
 }
 
-/// The volume's name, which macOS shows to every account: as much of the vault's name as fits.
+/// The volume's name, which a Mac shows to every account: as much of the vault's name as fits.
 pub fn label(vault: &str) -> &str {
     let end = vault.len().min(LONGEST_LABEL);
     vault[..end].trim_end_matches('-')

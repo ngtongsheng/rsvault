@@ -1,4 +1,5 @@
-//! Windows side of on/off: the built-in iSCSI initiator and the NTFS access path (folder or drive letter).
+//! Windows side of on/off: the built-in iSCSI initiator and the access path (folder or drive letter), and all of `on` for
+//! an NTFS vault. A shared vault is mounted by shared_mount.rs and never formatted or closed here.
 //! Driven through the storage WMI classes in storage.rs.
 
 use std::fs::{self, File, OpenOptions};
@@ -10,8 +11,11 @@ use std::time::Duration;
 
 use crate::mount_folder::{ensure_empty, folder_error};
 use crate::registry::VaultEntry;
+use crate::vault::VaultKind;
 use crate::windows::fresh_volume;
+use crate::windows::new_volume_list::{NewVolumeList, Registry};
 use crate::windows::server::{IQN_PREFIX, VaultServer};
+use crate::windows::shared_mount;
 use crate::windows::storage::{Disk, PARTITION_STYLE_RAW, Partition, Storage};
 use crate::windows::volume_acl;
 use crate::{Error, ErrorKind};
@@ -193,7 +197,7 @@ fn is_drive_root(path: &str) -> bool {
 }
 
 /// Drive letters Windows automounted on the partition, other than `want`.
-fn stray_drive_letters<'a>(paths: &'a [String], want: &str) -> Vec<&'a str> {
+pub fn stray_drive_letters<'a>(paths: &'a [String], want: &str) -> Vec<&'a str> {
     paths
         .iter()
         .map(String::as_str)
@@ -222,7 +226,7 @@ fn volume_guid_path(paths: &[String]) -> Option<&str> {
         .find(|path| is_volume_guid_path(path))
 }
 
-fn refuse_drive_in_use(letter: char) -> io::Result<()> {
+pub fn refuse_drive_in_use(letter: char) -> io::Result<()> {
     let root = format!("{letter}:\\");
     if Path::new(&root).exists() {
         return Err(io::Error::other(format!("drive {root} is already in use")));
@@ -230,7 +234,7 @@ fn refuse_drive_in_use(letter: char) -> io::Result<()> {
     Ok(())
 }
 
-fn wait_for_disk(storage: &Storage, iqn: &str) -> io::Result<Disk> {
+pub fn wait_for_disk(storage: &Storage, iqn: &str) -> io::Result<Disk> {
     for _ in 0..DISK_WAIT_TRIES {
         if let Some(session) = storage.session(iqn)?
             && let Some(disk) = storage.disk_of(&session)?
@@ -242,10 +246,37 @@ fn wait_for_disk(storage: &Storage, iqn: &str) -> io::Result<Disk> {
     Err(io::Error::other(format!("no disk appeared for {iqn}")))
 }
 
-fn ifs_partition(storage: &Storage, disk: &Disk) -> io::Result<Partition> {
-    storage
-        .ifs_partition(disk)?
-        .ok_or_else(|| io::Error::other(format!("disk {} has no NTFS partition", disk.number)))
+pub fn ifs_partition(storage: &Storage, disk: &Disk) -> io::Result<Partition> {
+    storage.ifs_partition(disk)?.ok_or_else(|| {
+        io::Error::other(format!(
+            "disk {} has no NTFS or exFAT partition",
+            disk.number
+        ))
+    })
+}
+
+/// The volume GUID path of the disk's partition, which appears a moment after the disk.
+pub fn volume_of_disk(storage: &Storage, disk: &Disk) -> io::Result<PathBuf> {
+    for _ in 0..DISK_WAIT_TRIES {
+        if let Some(partition) = storage.ifs_partition(disk)?
+            && let Some(volume) = volume_guid_path(partition.access_paths())
+        {
+            return Ok(volume.into());
+        }
+        thread::sleep(DISK_WAIT_STEP);
+    }
+    Err(io::Error::other(format!(
+        "disk {}: no volume appeared",
+        disk.number
+    )))
+}
+
+/// The NTFS path leaves an exFAT volume open to every account, and would format a new one as NTFS.
+fn refuse_shared(server: &VaultServer) -> io::Result<()> {
+    match server.kind() {
+        VaultKind::Ntfs => Ok(()),
+        VaultKind::Shared => Err(io::Error::other("not an NTFS vault")),
+    }
 }
 
 /// MBR and one NTFS partition labelled `label` over the whole disk.
@@ -260,7 +291,7 @@ fn format_disk(storage: &Storage, disk: &Disk, label: &str) -> io::Result<()> {
 }
 
 /// Connects the initiator to `server` and returns the disk, online and writable.
-fn connect_disk(storage: &Storage, server: &VaultServer) -> io::Result<Disk> {
+pub fn connect_disk(storage: &Storage, server: &VaultServer) -> io::Result<Disk> {
     let (iqn, port) = (server.iqn(), server.port());
     // Each vault on has its own portal port; only this vault's portal is touched.
     match storage.portal(port)? {
@@ -317,6 +348,7 @@ fn format_new_vault(
     want: &str,
     owner: &str,
 ) -> io::Result<Disk> {
+    refuse_shared(server)?;
     server.hold_sector_0()?;
     format_disk(storage, disk, label)?;
     closed_volume(storage, disk, want, owner)?;
@@ -334,15 +366,30 @@ fn format_new_vault(
     Ok(disk)
 }
 
-/// Connects the initiator to `server`, formats the disk NTFS on first use, restricts the volume root to `owner` (a
-/// validated SID), SYSTEM and Administrators, and mounts it at `mount_point`. Returns the volume GUID path. The
-/// initiator service must be running.
+/// Turns on the vault that `server` serves, by its kind. Returns the volume GUID path.
 pub fn attach(
     server: &VaultServer,
     label: &str,
     mount_point: &MountPoint,
     owner: &str,
+    new_volumes: &NewVolumeList<Registry>,
 ) -> io::Result<PathBuf> {
+    match server.kind() {
+        VaultKind::Ntfs => attach_ntfs(server, label, mount_point, owner),
+        VaultKind::Shared => shared_mount::attach(server, label, mount_point, owner, new_volumes),
+    }
+}
+
+/// Connects the initiator to `server`, formats the disk NTFS on first use, restricts the volume root to `owner` (a
+/// validated SID), SYSTEM and Administrators, and mounts it at `mount_point`. Returns the volume GUID path. The
+/// initiator service must be running.
+fn attach_ntfs(
+    server: &VaultServer,
+    label: &str,
+    mount_point: &MountPoint,
+    owner: &str,
+) -> io::Result<PathBuf> {
+    refuse_shared(server)?;
     let access = mount_point.access_path();
     let want = access.display();
     let storage = Storage::connect()?;
@@ -539,6 +586,37 @@ mod tests {
         let file = dir.0.join("file");
         fs::write(&file, b"").unwrap();
         assert!(refusal(&file).contains("is not a folder"));
+    }
+
+    /// Each path refuses the other kind before it asks Windows for anything, and only the NTFS path formats NTFS.
+    #[test]
+    fn a_vault_never_takes_the_path_of_the_other_kind() {
+        use crate::windows::server::tests::{new_vault_of, unlock};
+        let new_volumes = || {
+            NewVolumeList::new(
+                Registry,
+                std::env::temp_dir().join(format!("vvault-test-{}-kinds", std::process::id())),
+            )
+        };
+        let drive = MountPoint::Drive('Q');
+        let owner = "S-1-5-21-1-2-3-1001";
+
+        let shared = new_vault_of("kind-shared", VaultKind::Shared, 4096);
+        let server = VaultServer::start(unlock(&shared)).unwrap();
+        let error = attach_ntfs(&server, "a", &drive, owner).unwrap_err();
+        assert_eq!(error.to_string(), "not an NTFS vault");
+        server.hold_sector_0().unwrap_err();
+        refuse_shared(&server).unwrap_err();
+        server.stop().unwrap();
+        fs::remove_file(shared).unwrap();
+
+        let ntfs = new_vault_of("kind-ntfs", VaultKind::Ntfs, 4096);
+        let server = VaultServer::start(unlock(&ntfs)).unwrap();
+        let error = shared_mount::attach(&server, "a", &drive, owner, &new_volumes()).unwrap_err();
+        assert_eq!(error.to_string(), "not a shared vault");
+        refuse_shared(&server).unwrap();
+        server.stop().unwrap();
+        fs::remove_file(ntfs).unwrap();
     }
 
     fn junction(link: &Path, target: &Path) {
