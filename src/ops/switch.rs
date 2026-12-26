@@ -24,6 +24,23 @@ pub struct OnResult {
     pub path: String,
     #[serde(skip)]
     pub message: String,
+    /// The part of `message` after the service's warning mark, for the window to show on its own.
+    #[serde(skip)]
+    pub warning: Option<String>,
+}
+
+impl OnResult {
+    fn new(name: String, path: String, message: String) -> Self {
+        let warning = message
+            .split_once(service::WARNING_MARK)
+            .map(|(_, warning)| warning.to_owned());
+        Self {
+            name,
+            path,
+            message,
+            warning,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -69,11 +86,8 @@ impl OnPlan {
             if open_explorer {
                 explorer::open(&explorer_path(&self.entry))?;
             }
-            Ok(OnResult {
-                path: AccessPath::of(&self.entry).display(),
-                name: self.entry.name,
-                message,
-            })
+            let path = AccessPath::of(&self.entry).display();
+            Ok(OnResult::new(self.entry.name, path, message))
         }))
     }
 }
@@ -105,4 +119,34 @@ pub fn open_folder(name: &str) -> Result<(), Error> {
 /// Names of the vaults that are on.
 pub fn on_vault_names() -> Result<Vec<String>, Error> {
     Ok(on_vaults()?.into_iter().map(|vault| vault.name).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn result(message: &str) -> OnResult {
+        OnResult::new("a".into(), r"C:\Temp\a".into(), message.into())
+    }
+
+    #[test]
+    fn a_warning_in_the_reply_is_split_off_and_the_message_stays_whole() {
+        let message = format!(
+            "a is on at C:\\Temp\\a{}damaged header",
+            service::WARNING_MARK
+        );
+        let on = result(&message);
+        assert_eq!(on.warning.as_deref(), Some("damaged header"));
+        assert_eq!(on.message, message);
+        assert_eq!(result(r"a is on at C:\Temp\a").warning, None);
+    }
+
+    #[test]
+    fn json_has_only_name_and_path() {
+        let on = result(&format!("on{}damaged", service::WARNING_MARK));
+        assert_eq!(
+            serde_json::to_value(&on).expect("serialises"),
+            serde_json::json!({"name": "a", "path": r"C:\Temp\a"})
+        );
+    }
 }

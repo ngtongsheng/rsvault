@@ -222,8 +222,9 @@ fn open_header_copy(
 /// Verifies `password` against the vault header and opens the data area for sector I/O. Falls back to the
 /// backup header when the primary does not open; `EncryptedDevice::primary_header_damaged` reports that.
 ///
-/// Takes an open handle (read and write), so the caller decides under whose rights the file is opened (the
-/// service opens it as the client) and nothing can swap the file between that check and the I/O.
+/// Takes an open handle, so the caller decides under whose rights the file is opened (the service opens it as
+/// the client) and nothing can swap the file between that check and the I/O. Unlocking only reads; sector
+/// writes need a handle open for reading and writing.
 pub fn unlock(mut file: File, password: &[u8]) -> Result<EncryptedDevice, VaultError> {
     let file_len = file.metadata()?.len();
     let primary = read_header_copy(&mut file, 0)?.ok_or(VaultError::NotAVault)?;

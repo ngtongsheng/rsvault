@@ -120,7 +120,7 @@ Click `···` on the box, then **Delete**. Type the password and click **Delete
 
 <img src="images/window-menu.png" width="300" alt="The menu of a locked vault with Delete">
 
-If the vault is on, it is turned off first, even if the password then turns out to be wrong.
+If the vault is on, it is turned off and then deleted, but only after the password is accepted. A wrong password changes nothing.
 
 Command line (it asks for the password):
 
@@ -217,18 +217,18 @@ The vault protects the files inside it, not the traces that opening them leaves 
 | `... is already on` | Nothing to do. |
 | `... vaults are on; turn one off first` | Turn one off. |
 | `the vault file is missing` or `FILE MISSING` | Put the file back (plug its disk in), or delete the vault from the list. |
-| `... the primary vault header is damaged ...` | Shown on the command line only. The vault is on: copy your files out and make a new vault. |
+| `... the primary vault header is damaged ...` | The vault is on: copy your files out and make a new vault. |
 
 **When deleting a vault**
 
-If the message starts with `mount folder` and says the directory is not empty, the vault's folder has files of yours in it. **The vault file has already been deleted at this point.** Move your files out of the folder, then delete the vault again to clear it from the list.
+If the message starts with `mount folder` and says it is not empty, the vault's folder has files of yours in it. **Nothing has been deleted:** the vault file is still there and the vault is still on the list, though a vault that was on is now off. Move your files out of the folder, then delete the vault again.
 
 ## Limits
 
 - Windows 11, 64-bit.
 - A vault is at least 8 MB. Its file is about 2 MB bigger than the size you chose, and the folder or drive holds a little less.
 - You cannot change a vault's size, password or drive letter. There is no command to rename a vault or to add an existing file.
-- A password can be up to 1024 bytes (1024 plain English characters). The command line lets you create a vault with a longer one, but it can never be turned on.
+- The password of a new vault can be up to 8192 bytes (8192 plain English characters). An older vault with a longer one can be turned on from the command line.
 - One account can have 10 vaults on at once.
 - The window makes one vault at a time.
 - The window and turning vaults on and off need the [MSI install](install.md#install-with-the-msi).

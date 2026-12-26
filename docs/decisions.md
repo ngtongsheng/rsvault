@@ -196,6 +196,14 @@ Entries above keep the old name, as written at the time.
 - The MSI keeps its `UpgradeCode`, so installing vvault removes rsvault in one run with one admin prompt; components
   whose install path changes get new GUIDs. Rejected: a separate uninstall.
 
+## 2026-12-26 · `on` accepts long passwords
+The service no longer refuses a password over 1024 bytes; the 64 KiB cap on a pipe message is the only upper bound of
+`on`. A new vault has one limit, 8192 bytes, on the command line and in the window, which fits a message even when JSON
+escapes every byte to six. A password of more than about 65,000 bytes still cannot turn a vault on.
+Why: a vault with a longer password could be made and deleted but never turned on.
+Rejected: `create` refusing over 1024 bytes and `on` staying as it was, which keeps existing vaults locked; a larger
+message, which any client could make the service allocate before it is checked.
+
 ## 2026-12-26 · shared vaults: verdict and design
 Shared vaults: yes
 

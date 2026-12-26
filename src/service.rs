@@ -43,6 +43,8 @@ pub const MARKER: &str = "allowed-user";
 const PRIVATE_FOLDER: &str = "service";
 const ACCEPT_RETRY: Duration = Duration::from_secs(1);
 const FILE_SHARE_READ: u32 = 0x0000_0001;
+/// Separates a warning from the rest of an `on` reply; `ops` splits the reply here.
+pub const WARNING_MARK: &str = "\nwarning: ";
 
 /// The service's pid while it runs; `None` if it is not installed or not running.
 pub fn service_pid() -> io::Result<Option<u32>> {
@@ -287,9 +289,10 @@ impl Host {
         reservation.fill(Mounted { server, volume });
         let mut message = format!("{name} is on at {}", mount_point.access_path().display());
         if primary_header_damaged {
+            message.push_str(WARNING_MARK);
             message.push_str(
-                "\nwarning: the primary vault header is damaged; opened with the backup header at the end \
-                 of the file. Copy your files out and recreate the vault.",
+                "the primary vault header is damaged; opened with the backup header at the end of the \
+                 file. Copy your files out and recreate the vault.",
             );
         }
         Ok(message)

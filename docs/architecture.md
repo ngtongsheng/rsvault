@@ -105,7 +105,7 @@ A vault is one preallocated file in three parts. The full layout is in [format.m
   80-byte wrapped master key (64 bytes of ciphertext, 16-byte tag).
 - **Data area.** Sector `n` lives at file offset `1048576 + n * 512`.
 - **Backup header.** The same 177 bytes. If the primary is damaged, unlock uses the backup and never rewrites the
-  primary. `vvault on` then prints a warning (not with `--json`); the Vault window shows none.
+  primary. `vvault on` then prints a warning (not with `--json`), and the Vault window shows it in red.
 
 The factor byte is reserved for a keyfile or FIDO2 factor; today only 0, password only, is accepted. The filesystem
 and adapter tags let a future macOS build refuse a Windows vault cleanly. `create` fills the data area with

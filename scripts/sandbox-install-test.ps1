@@ -6,7 +6,10 @@
 # The sandbox is a clean Windows, so it catches runtime dependencies that a developer machine hides.
 # -StandardUser launches the install and the `vvault` steps as a new non-admin user, as a user who is not yet elevated
 # does: actions that need admin but run as the caller then fail.
-# -UpgradeFrom installs that rsvault MSI first, and passes only if nothing of rsvault is left once -Msi is installed.
+# A second vault has a password of 2000 characters: `create` must take it, and `on` must end like the first vault's.
+# -UpgradeFrom installs that rsvault or vvault MSI first; the product name and, for -Msi, the version come from the
+# file names. From rsvault it passes only if nothing of rsvault is left once -Msi is installed. From vvault it passes
+# only if `vvault --version` is then the new one and one `vvault` app is registered.
 param(
     [Parameter(Mandatory)][string]$Msi,
     [string]$UpgradeFrom,
@@ -16,7 +19,17 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $Msi = (Resolve-Path -LiteralPath $Msi).ProviderPath
-if ($UpgradeFrom) { $UpgradeFrom = (Resolve-Path -LiteralPath $UpgradeFrom).ProviderPath }
+if ($UpgradeFrom) {
+    $UpgradeFrom = (Resolve-Path -LiteralPath $UpgradeFrom).ProviderPath
+    if ((Split-Path -Leaf $UpgradeFrom) -notmatch '^(rsvault|vvault)-') {
+        throw '-UpgradeFrom must be named rsvault-*.msi or vvault-*.msi'
+    }
+    $oldName = $Matches[1]
+    if ($oldName -eq 'vvault') {
+        if ((Split-Path -Leaf $Msi) -notmatch '^vvault-(\d+\.\d+\.\d+)-') { throw '-Msi must be named vvault-<version>-*.msi' }
+        $newVersion = $Matches[1]
+    }
+}
 
 # The VM and window processes mark a running sandbox. WindowsSandboxServer can linger with none running.
 $vmProcess = 'vmmemWindowsSandbox'
@@ -70,13 +83,16 @@ $previous = @()
 if (Test-Path -LiteralPath "$Run\previous.msi") {
     $msiexecPrevious = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$Run\previous.msi`" /qn /l*v `"$Run\previous.log`""
     $previous += "previous_exit=$($msiexecPrevious.ExitCode)"
-    $previous += "previous_traces=$(@(Get-ProductTraces rsvault) -join ' ')"
+    $previous += "previous_traces_rsvault=$(@(Get-ProductTraces rsvault) -join ' ')"
+    $previous += "previous_traces_vvault=$(@(Get-ProductTraces vvault) -join ' ')"
 }
 $msiexec = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$env:TEMP\package.msi`" /qn /l*v `"$env:TEMP\install.log`""
 $service = Get-Service -Name vvault -ErrorAction SilentlyContinue
 $state = if ($service) { $service.Status } else { 'missing' }
 $traces = "traces=$(@(Get-ProductTraces vvault) -join ' ')"
 $previous += "previous_left=$(@(Get-ProductTraces rsvault) -join ' ')"
+$apps = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+$previous += "vvault_apps=$(@($apps | Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'vvault' }).Count)"
 
 # This process started before the install, as a user's open session would: take only the new machine PATH.
 # Its sign-in token cannot show the new group, so only the direct grant lets it through.
@@ -105,6 +121,11 @@ $steps = @(
     Invoke-Vvault reach 'status', '--json'
     Invoke-Vvault on 'on', 'try', '--password-stdin', '--json' 'dummy'
     Invoke-Vvault off 'off', 'try', '--json'
+    Invoke-Vvault create_long 'create', 'long', '--size', '8M', '--quick', '--path', "$vaultDir\long.rsv", '--mount',
+        "$vaultDir\long", '--password-stdin', '--json' ('d' * 2000)
+    Invoke-Vvault on_long 'on', 'long', '--password-stdin', '--json' ('d' * 2000)
+    Invoke-Vvault off_long 'off', 'long', '--json'
+    Invoke-Vvault version '--version'
 )
 
 # An admin reads the access list back; a standard user must not get in at all.
@@ -254,18 +275,27 @@ $allTraces = 'service group folder shortcut app path'
 $installed = $result -contains 'msiexec_exit=0' -and $result -contains 'service=Running' -and
     $result -contains "traces=$allTraces"
 $replaced = $result -contains 'previous_left=' -and (-not $UpgradeFrom -or
-    ($result -contains 'previous_exit=0' -and $result -contains "previous_traces=$allTraces"))
+    ($result -contains 'previous_exit=0' -and $result -contains "previous_traces_$($oldName)=$allTraces"))
+if ($UpgradeFrom -and $oldName -eq 'vvault') {
+    $replaced = $replaced -and $result -contains "version_output=vvault $newVersion" -and $result -contains 'vvault_apps=1'
+}
 # `status` exits 0 even when the service is out of reach, so the vault must read `off`, not `unknown`.
 $reached = $result -contains 'status_exit=0' -and $result -contains 'create_exit=0' -and
     [bool]($result -match '^reach_output=.*"state":"off"')
 $mounted = $result -contains 'on_exit=0' -and $result -contains 'off_exit=0'
 # The sandbox may lack what the iSCSI mount needs. Every other `on` failure has another exit code or text.
-$mountUnsupported = $result -contains 'on_exit=1' -and
-    [bool]($result -match '^on_output=.*(MSiSCSI|iSCSI|MSFT_|WMI|no disk appeared)')
+$mountError = 'MSiSCSI|iSCSI|MSFT_|WMI|no disk appeared'
+$mountUnsupported = $result -contains 'on_exit=1' -and [bool]($result -match "^on_output=.*($mountError)")
+# The long password must get as far as the short one: it mounts, or fails on the same part of the mount.
+$firstError = if ("$($result -match '^on_output=')" -match $mountError) { $Matches[0] }
+$longError = if ("$($result -match '^on_long_output=')" -match $mountError) { $Matches[0] }
+$long = $result -contains 'create_long_exit=0' -and (
+    ($result -contains 'on_long_exit=0' -and $result -contains 'off_long_exit=0') -or
+    ($mountUnsupported -and $result -contains 'on_long_exit=1' -and $longError -eq $firstError))
 $window = $result -contains 'shortcut_target=True' -and $result -contains 'gui=running'
 $private = $result -contains 'service_folder_closed=True' -and $result -contains 'public_log=False'
 $removed = $result -contains 'uninstall_exit=0' -and $result -contains 'uninstall_left='
-if ($installed -and $replaced -and $reached -and ($mounted -or $mountUnsupported) -and $window -and $private -and $removed) {
+if ($installed -and $replaced -and $reached -and ($mounted -or $mountUnsupported) -and $long -and $window -and $private -and $removed) {
     if ($mountUnsupported) { Write-Warning 'the sandbox could not mount the vault; on and off are not proven' }
     Write-Host 'PASS'
     exit 0

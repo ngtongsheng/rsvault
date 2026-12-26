@@ -325,11 +325,18 @@ impl ViewState {
                 name,
                 action,
                 result,
+                warning,
                 vaults,
             } => {
                 self.busy.remove(&name);
                 self.set_list(vaults);
-                self.report(name, action, result);
+                match warning {
+                    // Only a success carries one, so it takes the place of "<name> is on".
+                    Some(warning) => {
+                        self.note = Some(Note::error(format!("{name}: {warning}")));
+                    }
+                    None => self.report(name, action, result),
+                }
             }
         }
     }

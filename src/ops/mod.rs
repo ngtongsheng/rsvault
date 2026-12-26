@@ -11,7 +11,9 @@ mod switch;
 use std::io;
 use std::path::PathBuf;
 
-pub use create::{CreatePlan, CreateResult, NewVault, check_create};
+pub use create::{
+    CreatePlan, CreateResult, MAX_NEW_PASSWORD, NewVault, check_create, check_new_password,
+};
 pub use delete::{DeleteResult, PendingDelete, VerifiedDelete, begin_delete};
 pub use size::{MIN_SIZE, parse_size};
 pub use status::{State, VaultStatus, status};
