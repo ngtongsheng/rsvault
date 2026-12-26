@@ -19,7 +19,7 @@ does; the result opens with the plain vault code.
 **Mac privacy.** `on` keeps other accounts out: the folder has to be in a folder of mode 0700, and `mac/mount-guard.c`, which
 `build.rs` compiles with `clang`, has Disk Arbitration mount the disk there and refuses everybody else. The server shows zeros in
 place of the files until the volume is seen in that folder and nowhere else. This is for macOS 27. `on --plain` and
-`on --diskutil` leave it out, to show what it is for. `mac/privacy.sh` attacks an open vault from a second account, which
+`on --diskutil` leave it out, to show what it is for. `mac/privacy.sh` (now for the product, in `scripts/mac/`) attacks an open vault from a second account, which
 `mac/attack-account.sh` makes and `mac/attack-job.sh` hands jobs to. `mac/real-mac-result.md` has the result on macOS 27,
 `mac/privacy-result.md` the one of the earlier way, on macOS 26.
 
