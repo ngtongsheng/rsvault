@@ -247,6 +247,21 @@ function Invoke-SelfTest {
         }
     }
 
+    # What the cases share. The accounts compile the C# themselves.
+    foreach ($file in Get-ChildItem -LiteralPath $CasesDir -File | Where-Object { $_.Name -notlike 'RT-*' }) {
+        try {
+            if ($file.Extension -eq '.cs') { Add-Type -Path $file.FullName -ErrorAction Stop }
+            else {
+                $tokens = $null; $errors = $null
+                [void][Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$errors)
+                if ($errors.Count -gt 0) { throw $errors[0].Message }
+            }
+            Write-Log "selftest: $($file.Name) ok"
+        } catch {
+            $failures += "$($file.Name): $($_.Exception.Message)"
+        }
+    }
+
     $root = Join-Path $env:TEMP ($WorkRootPrefix + 'selftest-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $root | Out-Null
     try {
