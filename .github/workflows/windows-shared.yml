@@ -16,6 +16,11 @@ jobs:
   shared:
     runs-on: windows-latest
     timeout-minutes: 60
+    # Several machines, as a race or a hang can show on one only.
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -35,12 +40,22 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/redteam/windows-made.ps1 -Msi $msi -Out "$env:RUNNER_TEMP\made"
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: windows-made
+          name: windows-made-${{ matrix.machine }}
           path: ${{ runner.temp }}/made
           retention-days: 7
       # The same build in both roles: only the fixed one has to be safe, and the cases run twice.
       - name: Attack cases
+        timeout-minutes: 30
         shell: pwsh
         run: |
           $msi = (Get-ChildItem target/wix/*.msi)[0].FullName
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/redteam/run-elevated.ps1 -BaselineMsi $msi -FixedMsi $msi
+      - name: State after a failure
+        if: failure()
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          Get-Content "$env:ProgramFiles\vvault\service\service.log" -Tail 60 -ErrorAction SilentlyContinue
+          Get-Process | Where-Object { $_.Name -in 'vvault', 'powershell', 'reg', 'fsutil', 'msiexec' } | Format-Table Id, Name, StartTime, CPU
+          Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = (Get-Date).AddMinutes(-40) } -ErrorAction SilentlyContinue |
+            Where-Object { $_.ProviderName -match 'iScsi|disk|exFAT|Ntfs|volmgr|Service Control' } | Select-Object -First 60 TimeCreated, ProviderName, Id, Message | Format-Table -Wrap
