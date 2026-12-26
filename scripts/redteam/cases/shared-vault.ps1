@@ -97,15 +97,15 @@ function Test-Closed($Volume) {
 function Restart-Unprotected([string]$Mount) {
     $before = Get-VaultVolume $Mount
     Set-Disk -Number $before.Disk -IsOffline $true
-    # As the service does: Windows can miss the new volume if the disk comes back before the old one is gone.
-    Wait-For 'the end of the volume' { -not [IO.Directory]::Exists("$($before.Guid)\") }
     Set-Disk -Number $before.Disk -IsOffline $false
-    try { Wait-For 'the volume after a restart of its disk' { [IO.Directory]::Exists("$($before.Guid)\") } }
+    $root = "$($before.Guid)\"
+    try { Wait-For 'the volume' { [IO.Directory]::Exists($root) } 10 }
     catch {
-        Write-Log "disk: $(Get-Disk -Number $before.Disk | Format-List Number, OperationalStatus, IsOffline, PartitionStyle | Out-String)"
-        Write-Log "partitions: $(Get-Partition -DiskNumber $before.Disk -ErrorAction SilentlyContinue | Format-List PartitionNumber, IsOffline, AccessPaths | Out-String)"
-        Write-Log "volumes: $(Get-Volume | Format-Table UniqueId, FileSystemType, OperationalStatus | Out-String)"
-        throw
+        # Seen while the outsider hammers the volume: it is back, but Windows found no filesystem on it. The service has
+        # Windows look again each time (`find_filesystem`), so do the same.
+        Write-Log "the volume came back as: $((Get-Volume -UniqueId $root).FileSystemType)"
+        & "$env:SystemRoot\System32\fsutil.exe" volume dismount $before.Guid | Out-Null
+        Wait-For 'the volume after a restart of its disk' { [IO.Directory]::Exists($root) }
     }
     return Get-VaultVolume $Mount
 }
