@@ -26,5 +26,21 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-wix.ps1
       - name: Build MSI
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-msi.ps1
-      - name: Probe iSCSI
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/redteam/probe.ps1
+      - name: Self test of the attack cases
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/redteam/run-elevated.ps1 -SelfTest
+      - name: Make a shared vault
+        shell: pwsh
+        run: |
+          $msi = (Get-ChildItem target/wix/*.msi)[0].FullName
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/redteam/windows-made.ps1 -Msi $msi -Out "$env:RUNNER_TEMP\made"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: windows-made
+          path: ${{ runner.temp }}/made
+          retention-days: 7
+      # The same build in both roles: only the fixed one has to be safe, and the cases run twice.
+      - name: Attack cases
+        shell: pwsh
+        run: |
+          $msi = (Get-ChildItem target/wix/*.msi)[0].FullName
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/redteam/run-elevated.ps1 -BaselineMsi $msi -FixedMsi $msi
