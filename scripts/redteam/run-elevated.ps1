@@ -57,7 +57,10 @@ $script:InstallAttempted = $false
 function Write-Log([string]$Text) {
     $line = '[{0:yyyy-MM-dd HH:mm:ss}] {1}' -f (Get-Date), $Text
     Write-Host $line
-    Add-Content -LiteralPath $LogPath -Value $line -Encoding UTF8
+    # Not Add-Content, which fails while somebody reads the log.
+    $bytes = [Text.Encoding]::UTF8.GetBytes("$line`r`n")
+    $file = [IO.File]::Open($LogPath, 'Append', 'Write', 'ReadWrite')
+    try { $file.Write($bytes, 0, $bytes.Length) } finally { $file.Close() }
 }
 
 function Wait-Until {
