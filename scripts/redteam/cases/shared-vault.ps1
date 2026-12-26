@@ -80,6 +80,12 @@ function Get-VaultVolume([string]$Mount) {
     }
 }
 
+# What the service changes while a shared vault turns on: the setting for new volumes, and the mark in a volume's key.
+function Get-Setting {
+    $marks = @(Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Enum\STORAGE\Volume' | Where-Object { $_.GetValue('DeviceCharacteristics') } | ForEach-Object { $_.PSChildName })
+    return "$(Get-ItemProperty $storageKey | Select-Object Hotplug* | ConvertTo-Json -Compress) marks: $($marks -join ',')"
+}
+
 function Get-List($Volume) { return [IO.File]::GetAccessControl($Volume.Guid).Sddl }
 
 function Test-Closed($Volume) {
@@ -168,7 +174,8 @@ function Stop-Race {
 
 # Ends the initiator's connection to the vault and waits until it has a new one.
 function Disconnect-Vault([string]$Name) {
-    $connection = Get-IscsiTarget | Where-Object { $_.IsConnected -and $_.NodeAddress -like "*$Name*" } | Get-IscsiConnection | Select-Object -First 1
+    # The target's name is random, so by the disk.
+    $connection = Get-Disk -Number (Get-VaultVolume (Get-Mount $Name)).Disk | Get-IscsiSession | Get-IscsiConnection | Select-Object -First 1
     if (-not $connection) { throw "no connection to $Name" }
     $port = [int]$connection.TargetPortNumber
     $find = { @(Get-NetTCPConnection -RemoteAddress 127.0.0.1 -RemotePort $port -State Established -ErrorAction SilentlyContinue | ForEach-Object { [int]$_.LocalPort }) }

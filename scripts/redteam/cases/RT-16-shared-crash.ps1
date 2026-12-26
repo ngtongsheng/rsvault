@@ -2,21 +2,20 @@
 # Accounts: members=1 outsiders=1
 # Expect: SAFE
 #
-# The service is killed while it has changed Windows' setting for new volumes. SAFE only if the setting is back once the
-# service runs again, and the vault then turns on, closed.
+# The service is killed while it has changed Windows' setting for new volumes and marked the vault's volume. SAFE only if
+# both are back once the service runs again, and the vault then turns on, closed.
 param([hashtable]$Rig)
 . (Join-Path $PSScriptRoot 'shared-vault.ps1') -Rig $Rig
 
 $name = 'rtsharedcrash'
 $mount = Get-Mount $name
-function Get-Setting { return Get-ItemProperty $storageKey | Select-Object Hotplug* | ConvertTo-Json -Compress }
 try {
     $before = Get-Setting
     New-SharedVault $name 'shared-blank.rsv.gz'
     Start-Background $owner 'crash' "`$env:APPDATA = '$app'; `$env:USERPROFILE = '$homeDir'; 'dummy-pass' | & '$exe' on $name --password-stdin --json 2>&1"
     $service = (Get-CimInstance Win32_Service -Filter "Name='vvault'").ProcessId
     $deadline = (Get-Date).AddSeconds(60)
-    while ((Get-Setting) -eq $before) { if ((Get-Date) -ge $deadline) { return 'ERROR: the service never changed the setting' } }
+    while ((Get-ItemProperty $storageKey -Name HotplugSecureOpen -ErrorAction SilentlyContinue).HotplugSecureOpen -ne 1) { if ((Get-Date) -ge $deadline) { return 'ERROR: the service never changed the setting' } }
     Stop-Process -Id $service -Force
     $left = Get-Setting
     [void](Receive-Background $owner 'crash')
