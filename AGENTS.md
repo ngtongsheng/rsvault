@@ -1,7 +1,7 @@
 # Vault
 
 Rust tool that creates a password-locked vault file and toggles it on (a normal Windows folder or
-drive) or off (only an opaque file left). Windows only so far: on a Mac it builds, but cannot turn a vault on yet. One crate: library plus the `vvault` and `vvault-gui`
+drive) or off (only an opaque file left). Works on Windows; on a Mac the command line works, the window does not yet. One crate: library plus the `vvault` and `vvault-gui`
 binaries. Dual licensed MIT OR Apache-2.0. Repository: https://github.com/ngtongsheng/vvault.
 
 ## Layout
@@ -17,9 +17,11 @@ binaries. Dual licensed MIT OR Apache-2.0. Repository: https://github.com/ngtong
 | `src/windows/platform.rs`, `src/mac/platform.rs` | the same functions for each system: home and app folder, on, off, what is on, the file manager. `ops` calls only these, as `crate::platform` |
 | `src/windows/`: `service.rs`, `ipc.rs`, `server.rs` | the LocalSystem service, the named-pipe protocol, one target per vault that is on |
 | `src/windows/`: `mount.rs`, `storage.rs`, `volume_acl.rs`, `automount.rs` | attach and detach through the Windows initiator (WMI), the volume access list |
+| `src/mac/`: `server_client.rs`, `server.rs`, `opening.rs`, `run_folder.rs` | on and off, the process that serves one vault, the order of opening, what a running vault leaves on disk |
+| `src/mac/`: `guarded_disk.rs`, `mount_guard.rs`, `mount-guard.c`, `private_folder.rs` | what keeps other accounts out of an open vault; run `scripts/mac/privacy.sh` after a change to these |
 | `src/registry.rs` | the per-user list of vaults, `%APPDATA%\vvault\vaults.toml` or `~/Library/Application Support/vvault/vaults.toml` |
-| `tests/` | `vault.rs`, `loopback.rs`, `cli.rs`, `redteam.rs` (red-team proofs of concept) |
-| `scripts/` | `check.sh`, MSI build and install test, benchmark, two-vault run, red-team runner |
+| `tests/` | `vault.rs`, `loopback.rs`, `cli.rs`, `redteam.rs` (red-team proofs of concept), `mac_mount.rs` (real mounts on a Mac: `cargo test --test mac_mount -- --ignored`) |
+| `scripts/` | `check.sh`, MSI build and install test, benchmark, two-vault run, red-team runner; `mac/` attacks an open vault from a second account |
 | `wix/`, `packaging/winget/` | MSI definition and its install-time script, winget manifest |
 
 ## Checks

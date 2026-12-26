@@ -317,6 +317,35 @@ path, but the numbers have not been measured again. Details and method are in [b
 Unlock with the default Argon2id costs took a median of 340 ms. The target serves one command at a time per
 connection; that is the obvious place to look if throughput needs to go up.
 
+## On a Mac
+
+Mac vaults are exFAT, which Windows can read too. There is no service and nothing runs as root. `on` starts one process
+per vault, the hidden command `vvault serve`, which gets the password through a pipe and holds the keys until the vault
+is off. It serves the unlocked disk as one file, `disk.img`, to macOS's own NFS client through a private Unix socket.
+macOS attaches that file as a disk and mounts its volume in the mount folder.
+
+exFAT has no owners, and macOS mounts, unmounts and erases disks for whoever sits at the screen. So three things keep
+other accounts out:
+
+- **The way to the folder.** The folder above the mount folder has to be closed to others (0700). `create` and `on`
+  refuse one that is not.
+- **The mount guard**, `vvault-mount-guard`, a small C program next to `vvault`. macOS asks it before every mount and
+  unmount, and it refuses all for the vault's disk but its own one.
+- **The served disk.** Files read as zeros until the volume is known to be at its folder and nowhere else. After that the
+  boot regions read as zeros, so nobody can mount it a second time. Before the volume is the owner's, and as soon as it is
+  taken away, writes are refused. A write that a mounted volume never makes, such as the first one of an erase, ends all
+  writing.
+
+A new vault is formatted and a volume that was not closed properly is repaired in memory first; the result is checked and
+then saved. Only a vault that was never written to is formatted. Anything else that is not one readable exFAT volume is an
+error and stays as it is.
+
+`off` unmounts the volume, and the process closes the vault when it sees that. It also does so when somebody takes the
+volume away by force. Each opening has a folder in `~/Library/Application Support/vvault/on.noindex`, locked while its
+process lives. By that lock `status` knows what is on, and `off` and the next `on` know what a crash left behind.
+
+`scripts/mac/privacy.sh` attacks an open vault from a second account and, for comparison, an ordinary disk image.
+
 ## Limits
 
 Vault does not protect against an administrator, SYSTEM, or malware running as the user while a vault is on. It
